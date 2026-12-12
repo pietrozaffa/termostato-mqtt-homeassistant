@@ -9,7 +9,13 @@ build/
 .vscode/
 .idea/
 *.code-workspace
-.claude/
+# Claude Code: si versionano solo impostazioni condivise e skill del progetto
+.claude/*
+!.claude/settings.json
+!.claude/skills/
+
+# test host
+test/host/build/
 
 # OS
 Thumbs.db

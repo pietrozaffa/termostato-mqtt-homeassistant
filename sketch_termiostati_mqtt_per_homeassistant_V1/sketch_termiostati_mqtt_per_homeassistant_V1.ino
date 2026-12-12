@@ -17,6 +17,14 @@
  */
 
 /*
+ * v2.0.1
+ * - heating=ON solo in inverno: in estate la richiesta di raffrescamento non
+ *   arriva più alla centralina del riscaldamento (resta in action=cooling).
+ * - Correzione sensore normalizzata ("-2,5" -> "-2.50"): con la virgola il
+ *   JSON di .../info non era valido.
+ * - Compila di nuovo con Arduino IDE / arduino-cli: enum Screen spostato prima
+ *   dei prototipi generati in automatico.
+ *
  * v2.0.0
  * - Un solo firmware per tutte le stanze: zona, correzione sensore, MQTT e
  *   password OTA si impostano dal portale web (niente più sketch duplicati).
@@ -44,13 +52,18 @@
 #include <ArduinoJson.h>
 #include <math.h>
 
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.0.1"
 
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   #define JSON_DOC(name, size) JsonDocument name
 #else
   #define JSON_DOC(name, size) DynamicJsonDocument name(size)
 #endif
+
+// Tipi usati come parametri di funzione: vanno definiti prima della prima
+// funzione dello sketch, perché l'IDE Arduino inserisce lì i prototipi che
+// genera in automatico (altrimenti: "'Screen' was not declared in this scope").
+enum Screen { SCR_AMBIENT, SCR_SETPOINT, SCR_SEASON, SCR_ALERT };
 
 // ===================== PIN =====================
 #define PIN_FLASH    0    // GPIO0 (tasto FLASH): tenuto 5 s = reset di fabbrica
@@ -181,7 +194,6 @@ void IRAM_ATTR encISR() {
 }
 
 // ===================== UI =====================
-enum Screen { SCR_AMBIENT, SCR_SETPOINT, SCR_SEASON, SCR_ALERT };
 Screen   screen = SCR_AMBIENT;
 uint32_t screenSince = 0;
 uint32_t lastActivity = 0;
@@ -227,7 +239,10 @@ void sanitizeZone(char* z) {
 void applyOffset() {
   float v;
   if (parseFloatStrict(cfg.offset, v) && fabsf(v) <= OFFSET_LIMIT) tempOffset = v;
-  else { tempOffset = 0.0f; strlcpy(cfg.offset, "0.0", sizeof(cfg.offset)); }
+  else tempOffset = 0.0f;
+  // Riscrive il testo in forma normalizzata ("-2,5" -> "-2.50"): cfg.offset
+  // finisce così com'è nel JSON di .../info e con la virgola non sarebbe valido.
+  dtostrf(tempOffset, 0, 2, cfg.offset);
 }
 
 void buildNames() {
@@ -544,10 +559,14 @@ const char* actionStr() {
   return "idle";
 }
 
+// heating comanda la centralina del RISCALDAMENTO: in estate la richiesta è di
+// raffrescamento (visibile in action=cooling) e heating resta sempre OFF.
+bool heatingRequest() { return st.enabled && st.winter && callForHeat; }
+
 void publishHeating() {
   updateHeating();
   if (!mqtt.connected()) return;
-  mqtt.publish(tHeating, (st.enabled && callForHeat) ? "ON" : "OFF", true);
+  mqtt.publish(tHeating, heatingRequest() ? "ON" : "OFF", true);
   mqtt.publish(tAction, actionStr(), true);
 }
 
