@@ -712,4 +712,49 @@ TEST(icone_wifi_e_mqtt_barrate_quando_manca_la_connessione) {
   CHECK(areaPixels(SCREEN_WIDTH - ICON_W, 12, SCREEN_WIDTH - 1, 19) > 0);   // setpoint intatto
 }
 
+// Cambio di stagione con la temperatura dentro la banda di isteresi: la
+// richiesta della stagione vecchia non deve passare a quella nuova.
+TEST(cambio_stagione_non_eredita_la_richiesta) {
+  boot();                                        // setpoint 21.0, inverno
+  mqtt.inject(topic("mode_cmd").c_str(), "cool");
+  setTemp(21.5f);                                // estate, 21.5 > 21.3: raffresca
+  CHECK(callForHeat);
+  setTemp(21.1f);                                // dentro la banda: continua a raffrescare
+  CHECK(callForHeat);
+  mqtt.inject(topic("mode_cmd").c_str(), "heat");  // inverno con 21.1 > setpoint
+  setTemp(21.1f);
+  CHECK(!heatingRequest());                      // NON deve chiedere calore
+  CHECK_EQ_STR(last("heating"), "OFF");
+  setTemp(19.0f);                                // il riscaldamento funziona normalmente
+  CHECK(heatingRequest());
+  setTemp(20.9f);                                // ora in banda: continua a scaldare
+  CHECK(heatingRequest());
+  mqtt.inject(topic("season_cmd").c_str(), "summer");   // estate con 20.9 < setpoint
+  setTemp(20.9f);
+  CHECK(!callForHeat);                           // niente raffrescamento fantasma
+  CHECK_EQ_STR(last("action"), "idle");
+}
+
+// Caso peggiore per il buffer di /stato.json: SSID di 32 caratteri di
+// controllo (6 byte ciascuno dopo l'escape), server e zona al massimo.
+TEST(stato_json_valido_nel_caso_peggiore) {
+  WiFi.ssid = std::string(32, '\x01');
+  g_millis = 1000;
+  std::string srv(63, '"');
+  LittleFS.files["/net.json"] = std::string("{\"server\":\"") + std::string(63, 'x') +
+      "\",\"zona\":\"" + std::string(23, 'Z') + "\",\"offset\":\"-10\"}";
+  setup(); loop();
+  strlcpy(cfg.server, srv.c_str(), sizeof(cfg.server));   // 63 virgolette: 126 byte
+  strlcpy(resetReason, "Hardware Watchdog Reset 1234567", sizeof(resetReason));
+  mqtt.inject("riscaldamento/centralina/availability", "offline");
+  mqtt.inject(("riscaldamento/" + std::string(23, 'Z') + "/state").c_str(), "ON");
+  g_millis = 4000000000UL;
+  JsonDocument d;
+  std::string body = wm.server->get("/stato.json").body;
+  CHECK(deserializeJson(d, body) == DeserializationError::Ok);
+  CHECK(d["ssid"].as<std::string>().size() == 32);
+  CHECK(!d["log_totale"].isNull());               // ultimo campo presente: non troncato
+  printf("    (stato.json nel caso peggiore: %zu byte)\n", body.size());
+}
+
 int main() { return runAll("termostato"); }

@@ -34,6 +34,9 @@
  *   riaccende soltanto, senza cambiare nulla.
  * - Con la rete ESP_Config aperta il display alterna le istruzioni e la
  *   temperatura (etichetta CONFIG).
+ * - Correzione: cambiando stagione con la temperatura dentro la banda di
+ *   isteresi la richiesta della stagione precedente restava attiva (es. da
+ *   estate a inverno a 21.1 con setpoint 21: heating=ON). Ora si azzera.
  *
  * v2.1.0
  * - Portale web sempre raggiungibile dall'IP di casa (http://<IP> o
@@ -756,7 +759,16 @@ void updateContrast() {
 //                     LOGICA TERMOSTATO
 // ============================================================
 void updateHeating() {
+  static bool lastWinter = st.winter;
   bool prev = callForHeat;
+  // Cambio di stagione: la richiesta dell'altra stagione non vale più (con la
+  // temperatura dentro la banda di isteresi resterebbe accesa: es. estate ->
+  // inverno a 21.1 con setpoint 21 chiederebbe calore).
+  if (st.winter != lastWinter) {
+    if (callForHeat) logEvent("Richiesta %s OFF (cambio stagione)", lastWinter ? "calore" : "raffrescamento");
+    lastWinter = st.winter;
+    callForHeat = prev = false;
+  }
   if (!st.enabled || isnan(tempC)) {
     callForHeat = false;
   } else if (st.winter) {

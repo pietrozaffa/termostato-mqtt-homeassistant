@@ -424,4 +424,18 @@ TEST(migrazione_da_v1_spiffs) {
   CHECK(LittleFS.exists("/net.json"));
 }
 
+TEST(stato_json_valido_nel_caso_peggiore) {
+  WiFi.ssid = std::string(32, '\x01');
+  boot();
+  strlcpy(cfg.server, std::string(63, '"').c_str(), sizeof(cfg.server));
+  for (uint8_t i = 0; i < 4; i++) strlcpy(cfg.zone[i], std::string(23, 'A' + i).c_str(), sizeof(cfg.zone[i]));
+  strlcpy(resetReason, "Hardware Watchdog Reset 1234567", sizeof(resetReason));
+  g_millis = 4000000000UL;
+  JsonDocument d;
+  std::string body = wm.server->get("/stato.json").body;
+  CHECK(deserializeJson(d, body) == DeserializationError::Ok);
+  CHECK(d["zone"].size() == 4);
+  printf("    (stato.json nel caso peggiore: %zu byte)\n", body.size());
+}
+
 int main() { return runAll("centralina"); }

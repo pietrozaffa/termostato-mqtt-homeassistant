@@ -323,8 +323,8 @@ La centralina, per ogni zona, pubblica sotto `riscaldamento/<Zona>/...`:
 
 | Topic | Direzione | Valori | Note |
 |---|---|---|---|
-| `.../state` | centralina → HA | `ON` / `OFF` | stato reale del relè, retained |
-| `.../set` | HA → centralina | `ON` / `OFF` | override manuale, valido solo in `winter` |
+| `.../state` | centralina → HA + termostato | `ON` / `OFF` | stato reale del relè, retained (il termostato lo mostra con l'icona) |
+| `.../set` | HA → centralina | `ON` / `OFF` | override manuale, valido solo in `winter`; come `heating` va ripetuto entro 15 min, altrimenti la zona si spegne |
 
 Più `riscaldamento/centralina/availability` (`online`/`offline`, LWT) e
 `riscaldamento/centralina/info` (JSON diagnostico).
