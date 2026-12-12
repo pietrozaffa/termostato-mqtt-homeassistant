@@ -40,7 +40,7 @@ TEST(avvio_pubblica_stato_e_lwt) {
   CHECK_EQ_STR(mqtt.retained[topic("setpoint")], "21.0");
   CHECK_EQ_STR(mqtt.retained[topic("mode")], "heat");
   CHECK_EQ_STR(mqtt.retained[topic("season")], "winter");
-  CHECK(mqtt.subs.size() == 3);
+  CHECK(mqtt.subs.size() == 4);            // setpoint_cmd, mode_cmd, season_cmd, cmd
   CHECK_EQ_STR(hostName, "termostato-sala");
 }
 
@@ -363,6 +363,155 @@ TEST(migrazione_da_v1_spiffs) {
   CHECK(LittleFS.exists("/state.json"));
   CHECK(!configured);                   // in v1 la zona non c'era: si apre il portale
   CHECK(wm.portalStarts == 1);
+}
+
+static std::string logText() {
+  static char buf[PZ_LOG_DUMP_SIZE];
+  logDump(buf, sizeof(buf));
+  return buf;
+}
+static bool logHas(const char* t) { return logText().find(t) != std::string::npos; }
+
+TEST(log_buffer_circolare_tiene_gli_ultimi) {
+  g_millis = 5000;
+  for (int i = 0; i < PZ_LOG_LINES + 10; i++) logEvent("riga %d", i);
+  std::string t = logText();
+  CHECK(t.find("riga 9\n") == std::string::npos);  // uscite dal buffer
+  CHECK(t.find("riga 10\n") != std::string::npos);
+  CHECK(t.find("riga 10\n") < t.find("riga 49\n")); // dalla più vecchia alla più recente
+  CHECK(pzLogTotal == PZ_LOG_LINES + 10);
+  std::string lunga(300, 'x');
+  logEvent("%s", lunga.c_str());                   // troncata, niente overflow (ASan)
+  CHECK(logText().find(std::string(PZ_LOG_MSG - 1, 'x')) != std::string::npos);
+}
+
+TEST(json_writer_escape) {
+  char b[200];
+  JsonW j(b, sizeof(b));
+  j.obj().key("a").str("vir\"go\\la\nx").key("n").num(NAN, 1).key("v").num(21.25f, 1)
+   .key("l").arr().integer(1).boolean(false).endArr().endObj();
+  JsonDocument d;
+  CHECK(j.ok());
+  CHECK(deserializeJson(d, b) == DeserializationError::Ok);
+  CHECK_EQ_STR(d["a"].as<const char*>(), "vir\"go\\la\nx");
+  CHECK(d["n"].isNull());
+  char small[8];
+  JsonW k(small, sizeof(small));
+  k.obj().key("lungo").str("troppo").endObj();
+  CHECK(!k.ok());                                  // buffer pieno segnalato, niente overflow
+}
+
+TEST(portale_web_sempre_attivo_su_ip_di_casa) {
+  boot();
+  CHECK(wm.getWebPortalActive());
+  CHECK(wm.menu.size() && wm.menu[0] == "custom");
+  auto r = wm.server->get("/stato");
+  CHECK(r.code == 200 && r.body.find("Log eventi") != std::string::npos);
+  CHECK(MDNS.begun && MDNS.host == "termostato-sala");
+  CHECK(!ArduinoOTA.mdns && MDNS.arduinoPort == 8266);
+}
+
+TEST(stato_json_completo) {
+  boot("Sala", "-2.5");
+  setTemp(23.0f);
+  JsonDocument d;
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK_EQ_STR(d["zona"].as<const char*>(), "Sala");
+  CHECK(fabsf(d["temp"].as<float>() - 20.5f) < 0.01f);
+  CHECK(fabsf(d["raw"].as<float>() - 23.0f) < 0.01f);
+  CHECK_EQ_STR(d["offset"].as<const char*>(), "-2.50");
+  CHECK_EQ_STR(d["action"].as<const char*>(), "heating");
+  CHECK_EQ_STR(d["heating"].as<const char*>(), "ON");
+  CHECK_EQ_STR(d["sensor"].as<const char*>(), "ok");
+  CHECK_EQ_STR(d["ssid"].as<const char*>(), "WiFi-Casa");
+  CHECK(d["mqtt"].as<bool>() && d["wifi"].as<bool>());
+  CHECK(d["ota"].as<bool>());
+}
+
+TEST(stato_json_valido_con_ssid_strano) {
+  WiFi.ssid = "Casa \"Pietro\" \\ 2.4";
+  boot();
+  JsonDocument d;
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK_EQ_STR(d["ssid"].as<const char*>(), "Casa \"Pietro\" \\ 2.4");
+}
+
+TEST(stato_json_senza_sensore) {
+  boot();
+  setTemp(DEVICE_DISCONNECTED_C); setTemp(DEVICE_DISCONNECTED_C); setTemp(DEVICE_DISCONNECTED_C);
+  JsonDocument d;
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK(d["temp"].isNull());
+  CHECK_EQ_STR(d["sensor"].as<const char*>(), "error");
+}
+
+TEST(log_eventi_principali) {
+  boot();
+  setTemp(20.0f);
+  mqtt.inject(topic("setpoint_cmd").c_str(), "19");
+  mqtt.inject(topic("mode_cmd").c_str(), "boh");
+  setTemp(DEVICE_DISCONNECTED_C); setTemp(DEVICE_DISCONNECTED_C); setTemp(DEVICE_DISCONNECTED_C);
+  RUN_FOR(STATE_SAVE_DELAY_MS + 1000);
+  CHECK(logHas("Avvio firmware " FW_VERSION));
+  CHECK(logHas("WiFi connesso a WiFi-Casa, IP 192.168.1.50"));
+  CHECK(logHas("MQTT connesso a broker:1883"));
+  CHECK(logHas("Richiesta calore ON (T 20.0, SP 21.0)"));
+  CHECK(logHas("Setpoint 19.0 da MQTT"));
+  CHECK(logHas("Richiesta calore OFF"));
+  CHECK(logText().find("Setpoint 19.0 da MQTT") < logText().find("Richiesta calore OFF"));  // prima la causa
+  mqtt.inject(topic("setpoint_cmd").c_str(), "99");
+  CHECK(logHas("Setpoint 30.0 da MQTT"));         // nel log il valore davvero applicato
+  CHECK(logHas("Comando ignorato mode_cmd: 'boh'"));
+  CHECK(logHas("Lettura sensore scartata (-127.0)"));
+  CHECK(logHas("Sensore GUASTO: 3 letture errate"));
+  CHECK(logHas("Stato salvato: SP 19.0, inverno, acceso"));
+  auto r = wm.server->get("/log");
+  CHECK(r.code == 200 && r.body.find("Sensore GUASTO") != std::string::npos);
+}
+
+TEST(log_mqtt_giu_senza_inondare) {
+  boot();
+  mqtt.disconnect();
+  mqtt.connectOk = false;
+  uint32_t n0 = pzLogTotal;
+  RUN_FOR(10UL * 60000UL);                         // 10 min, 120 tentativi
+  CHECK(logHas("MQTT disconnesso"));
+  CHECK(logHas("connessione a broker:1883 fallita"));
+  CHECK(pzLogTotal - n0 <= 14);
+}
+
+TEST(riquadro_di_stato_nella_home_del_portale) {
+  boot();
+  setTemp(20.0f);
+  RUN_FOR(1100);
+  std::string m = wm.customMenu;
+  CHECK(m.find("Sala &nbsp;20.0 &deg;C") != std::string::npos);
+  CHECK(m.find("richiesta calore") != std::string::npos);
+  CHECK(m.find("action='/stato'") != std::string::npos);
+}
+
+TEST(encoder_8s_apre_esp_config_poi_torna_il_portale_di_casa) {
+  boot();
+  g_pinIn[PIN_ENC_SW] = LOW;
+  RUN_FOR(PORTAL_PRESS_MS + 500);
+  g_pinIn[PIN_ENC_SW] = HIGH;
+  CHECK(portalActive);
+  CHECK(!wm.getWebPortalActive());
+  CHECK(wm.server->get("/stato.json").code == 200); // stato visibile anche da ESP_Config
+  CHECK(logHas("aperta (encoder)"));
+  RUN_FOR(PORTAL_TIMEOUT_S * 1000UL + 1000);
+  CHECK(!portalActive);
+  CHECK(wm.getWebPortalActive());
+  CHECK(logHas("chiusa"));
+}
+
+TEST(comando_mqtt_restart) {
+  boot();
+  mqtt.inject(topic("cmd").c_str(), "restart");
+  CHECK(ESP.restarts == 0);
+  RUN_FOR(RESTART_DELAY_MS + 500);
+  CHECK(ESP.restarts >= 1);
+  CHECK(logHas("Riavvio richiesto via MQTT"));
 }
 
 int main() { return runAll("termostato"); }

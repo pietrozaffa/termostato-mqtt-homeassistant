@@ -30,7 +30,11 @@ Sono compilati con AddressSanitizer/UBSan: un accesso fuori buffer fa fallire il
   `mqtt.inject(topic, payload)` (messaggio dal broker), `mqtt.last(topic)`,
   `mqtt.retained[topic]`, `g_pinIn[pin] = LOW` (pulsante premuto),
   `g_pinOut[pin]` (livello relè, active-LOW), `setTemp(t)` (una lettura DS18B20),
-  `display.frame` (testo dell'ultimo frame OLED), `ESP.restarts`, `wm.resets`.
+  `display.frame` (testo dell'ultimo frame OLED), `ESP.restarts`, `wm.resets`,
+  `wm.server->get("/stato.json")` (chiama una pagina del portale web),
+  `logHas("testo")` (cerca nel log eventi), `WiFi.st = WL_DISCONNECTED`.
+- `PiZaffLog.h` (log e scrittore JSON) è copiato identico nelle due cartelle
+  degli sketch: `make test` fallisce se le copie sono diverse.
 
 ## Regole
 

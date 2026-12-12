@@ -28,20 +28,26 @@ SKETCH_C = ../../centralina_termostati_4rele/centralina_termostati_4rele.ino
 SKETCH_T = ../../sketch_termiostati_mqtt_per_homeassistant_V1/sketch_termiostati_mqtt_per_homeassistant_V1.ino
 
 .PHONY: test clean
-test: build/test_centralina build/test_termostato
+test: check-shared build/test_centralina build/test_termostato
 	./build/test_centralina
 	./build/test_termostato
 
 build/ArduinoJson/src/ArduinoJson.h:
 	git clone --quiet --depth 1 --branch $(ARDUINOJSON_VERSION) https://github.com/bblanchon/ArduinoJson.git build/ArduinoJson
 
-build/test_centralina: test_centralina.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_C) | $(ARDUINOJSON_DIR)/ArduinoJson.h
+build/test_centralina: test_centralina.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_C) ../../centralina_termostati_4rele/PiZaffLog.h | $(ARDUINOJSON_DIR)/ArduinoJson.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -o $@
 
-build/test_termostato: test_termostato.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_T) | $(ARDUINOJSON_DIR)/ArduinoJson.h
+build/test_termostato: test_termostato.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_T) ../../sketch_termiostati_mqtt_per_homeassistant_V1/PiZaffLog.h | $(ARDUINOJSON_DIR)/ArduinoJson.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -o $@
 
 clean:
 	rm -rf build
+
+# PiZaffLog.h esiste in entrambe le cartelle degli sketch: devono restare uguali
+.PHONY: check-shared
+check-shared:
+	@cmp -s ../../centralina_termostati_4rele/PiZaffLog.h ../../sketch_termiostati_mqtt_per_homeassistant_V1/PiZaffLog.h \
+	  || { echo "ERRORE: le due copie di PiZaffLog.h sono diverse"; exit 1; }

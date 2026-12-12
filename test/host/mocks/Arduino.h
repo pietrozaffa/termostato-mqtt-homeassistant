@@ -39,6 +39,7 @@ inline void delay(uint32_t ms) { g_millis += ms; }
 #define INPUT_PULLUP 2
 #define CHANGE 3
 #define IRAM_ATTR
+#define PROGMEM
 
 enum { D0 = 16, D1 = 5, D2 = 4, D3 = 0, D4 = 2, D5 = 14, D6 = 12, D7 = 13, D8 = 15 };
 
@@ -62,6 +63,8 @@ inline char* dtostrf(double v, signed char width, unsigned char prec, char* buf)
   snprintf(buf, 32, "%*.*f", width, prec, v);   // il buffer del firmware è >= 12
   return buf;
 }
+
+inline void configTime(const char*, const char*) {}
 
 // ---------------- String ----------------
 class String {
