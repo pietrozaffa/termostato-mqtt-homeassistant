@@ -76,6 +76,7 @@
 #include <Adafruit_SSD1306.h>
 #include <Fonts/FreeSansBold18pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSansBold9pt7b.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include <FS.h>
@@ -256,7 +257,10 @@ const uint8_t ICON_W = 11, ICON_H = 11;
 const uint8_t ICON_FLAME[] PROGMEM = {   // 11x11
   0x08, 0x00, 0x0C, 0x00, 0x1E, 0x00, 0x1F, 0x00, 0x3F, 0x40, 0x3F, 0xC0, 0x7F, 0xC0, 0x7B, 0xC0, 0x71, 0xC0, 0x31, 0x80, 0x1F, 0x00
 };
-const uint8_t ICON_SNOW[] PROGMEM = {   // 11x11
+const uint8_t ICON_SNOW[] PROGMEM = {   // 11x11, raffrescamento richiesto
+  0x0E, 0x00, 0x64, 0xC0, 0x75, 0xC0, 0x3B, 0x80, 0x0E, 0x00, 0xFF, 0xE0, 0x0E, 0x00, 0x3B, 0x80, 0x75, 0xC0, 0x64, 0xC0, 0x0E, 0x00
+};
+const uint8_t ICON_SNOW_EMPTY[] PROGMEM = {   // 11x11, estate a riposo
   0x15, 0x00, 0x0E, 0x00, 0x44, 0x40, 0x24, 0x80, 0x95, 0x20, 0x7F, 0xC0, 0x95, 0x20, 0x24, 0x80, 0x44, 0x40, 0x0E, 0x00, 0x15, 0x00
 };
 const uint8_t ICON_WARN[] PROGMEM = {   // 11x11
@@ -542,7 +546,13 @@ void drawTag(const char* t) {
   display.setTextColor(SSD1306_WHITE);
 }
 
-// Icona della richiesta in alto a destra, con lo stato vero del relè.
+// Icona in alto a destra: sempre visibile, piena o vuota.
+//   inverno: fiamma piena = relè acceso, vuota = spento; se la richiesta del
+//            termostato e il relè non coincidono ancora (tempi minimi della
+//            centralina) lampeggia tra piena e vuota. Stato del relè non noto
+//            (niente centralina): segue la richiesta.
+//   centralina offline mentre si chiede calore: triangolo che lampeggia.
+//   estate:  fiocco pieno = raffrescamento richiesto, sottile = a riposo.
 void drawHeatIcon() {
   const int x = SCREEN_WIDTH - ICON_W, y = 0;
   if (!st.enabled) {
@@ -550,17 +560,21 @@ void drawHeatIcon() {
     display.print(F("OFF"));
     return;
   }
+  const uint8_t* icon;
   if (!st.winter) {
-    if (callForHeat) display.drawBitmap(x, y, ICON_SNOW, ICON_W, ICON_H, SSD1306_WHITE);
-    return;
+    icon = callForHeat ? ICON_SNOW : ICON_SNOW_EMPTY;
+  } else {
+    bool req = heatingRequest();
+    if (req && ctrlOnline == 0) {
+      icon = blinkPhase() ? ICON_WARN : ICON_FLAME_EMPTY;
+    } else {
+      bool relayOn = relayState < 0 ? req : relayState == 1;
+      bool waiting = relayState >= 0 && relayOn != req;
+      bool full = waiting ? blinkPhase() : relayOn;
+      icon = full ? ICON_FLAME : ICON_FLAME_EMPTY;
+    }
   }
-  if (heatingRequest()) {
-    if (ctrlOnline == 0)       { if (blinkPhase()) display.drawBitmap(x, y, ICON_WARN, ICON_W, ICON_H, SSD1306_WHITE); }
-    else if (relayState == 0)  { if (blinkPhase()) display.drawBitmap(x, y, ICON_FLAME, ICON_W, ICON_H, SSD1306_WHITE); }
-    else                       display.drawBitmap(x, y, ICON_FLAME, ICON_W, ICON_H, SSD1306_WHITE);  // acceso o non noto
-  } else if (relayState == 1) {
-    display.drawBitmap(x, y, ICON_FLAME_EMPTY, ICON_W, ICON_H, SSD1306_WHITE);
-  }
+  display.drawBitmap(x, y, icon, ICON_W, ICON_H, SSD1306_WHITE);
 }
 
 // Icona barrata: una linea nera e una bianca accostate, leggibile anche sopra
@@ -668,10 +682,13 @@ void render() {
   } else {
     switch (screen) {
       case SCR_ALERT:
-        display.setCursor(0, 8);
+        display.setFont(&FreeSansBold9pt7b);
+        display.setCursor(0, 13);
         display.print(alert1);
-        display.setCursor(0, 20);
+        display.setFont(nullptr);
+        display.setCursor(0, 22);
         display.print(alert2);
+        drawLinks();
         break;
 
       case SCR_INFO:
@@ -1323,8 +1340,8 @@ void connectionAlerts() {
   }
   if (w == wasW && m == wasM) return;
   wasW = w; wasM = m;
-  if (w && m) showAlert("RICONNESSO", "");
-  else        showAlert("DISCONNESSO", (!w && !m) ? "WiFi+MQTT" : (!w ? "WiFi" : "MQTT"));
+  if (w && m) showAlert("Riconnesso", "");
+  else        showAlert("Disconnesso", (!w && !m) ? "WiFi e MQTT" : (!w ? "WiFi" : "MQTT"));
 }
 
 // Registra nel log i cambi di stato di WiFi e MQTT; alla prima connessione

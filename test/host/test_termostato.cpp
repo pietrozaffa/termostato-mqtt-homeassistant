@@ -574,36 +574,57 @@ TEST(display_numeri_lunghi_non_escono_dall_area) {
   }
 }
 
-TEST(icona_fiamma_segue_il_rele_della_centralina) {
+TEST(icona_fiamma_sempre_visibile_piena_vuota_o_lampeggiante) {
   boot();
-  callHeat();
-  CHECK(iconAtPhase(0) > 0);                   // stato del relè non noto: fiamma fissa
-  CHECK(iconAtPhase(1) > 0);
-  mqtt.inject("riscaldamento/Sala/state", "OFF");
-  CHECK(iconAtPhase(0) > 0);                   // richiesta inviata, relè spento: lampeggia
-  CHECK(iconAtPhase(1) == 0);
-  mqtt.inject("riscaldamento/Sala/state", "ON");
-  CHECK(iconAtPhase(0) > 0);                   // relè acceso: fissa
-  CHECK(iconAtPhase(1) > 0);
-  int piena = iconAtPhase(0);
-  setTemp(25.0f);                              // richiesta finita, relè ancora acceso
+  setTemp(21.0f);                              // nessuna richiesta
   CHECK(!heatingRequest());
   int vuota = iconAtPhase(0);
-  CHECK(vuota > 0 && vuota < piena);           // fiamma vuota
+  CHECK(vuota > 0);                            // fiamma vuota, non sparisce
+  CHECK(iconAtPhase(1) == vuota);
+  callHeat();                                  // relè non noto: segue la richiesta
+  int piena = iconAtPhase(0);
+  CHECK(piena > vuota);
+  CHECK(iconAtPhase(1) == piena);
+  mqtt.inject("riscaldamento/Sala/state", "OFF");   // richiesta, relè ancora spento
+  CHECK(iconAtPhase(0) == piena);
+  CHECK(iconAtPhase(1) == vuota);
+  mqtt.inject("riscaldamento/Sala/state", "ON");
+  CHECK(iconAtPhase(0) == piena);
+  CHECK(iconAtPhase(1) == piena);
+  setTemp(25.0f);                              // richiesta finita, relè ancora acceso
+  CHECK(!heatingRequest());
+  CHECK(iconAtPhase(0) == piena);
+  CHECK(iconAtPhase(1) == vuota);
   mqtt.inject("riscaldamento/Sala/state", "OFF");
-  CHECK(iconAtPhase(0) == 0);
+  CHECK(iconAtPhase(0) == vuota);
+  CHECK(iconAtPhase(1) == vuota);
   CHECK(logHas("Rele in centralina ON"));
+}
+
+TEST(icona_estate_fiocco_pieno_o_sottile) {
+  boot();
+  mqtt.inject(topic("mode_cmd").c_str(), "cool");
+  setTemp(20.0f);
+  CHECK(!callForHeat);
+  int riposo = iconAtPhase(0);
+  CHECK(riposo > 0);
+  setTemp(26.0f);
+  CHECK(callForHeat);
+  int attivo = iconAtPhase(0);
+  CHECK(attivo > 0 && attivo != riposo);
+  CHECK(iconAtPhase(1) == attivo);
 }
 
 TEST(icona_avviso_se_centralina_offline) {
   boot();
   callHeat();
   mqtt.inject("riscaldamento/Sala/state", "ON");
-  int fiamma = iconAtPhase(0);
+  int piena = iconAtPhase(0);
   mqtt.inject("riscaldamento/centralina/availability", "offline");
   int avviso = iconAtPhase(0);
-  CHECK(avviso > 0 && avviso != fiamma);
-  CHECK(iconAtPhase(1) == 0);
+  CHECK(avviso > 0 && avviso != piena);
+  int vuota = iconAtPhase(1);
+  CHECK(vuota > 0 && vuota < piena);           // alterna con la fiamma vuota
   CHECK(logHas("Centralina OFFLINE"));
   JSON_DOC(doc, 1024);
   CHECK(!deserializeJson(doc, wm.server->get("/stato.json").body));

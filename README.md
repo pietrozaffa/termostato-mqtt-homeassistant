@@ -267,14 +267,16 @@ riparte dallo stato salvato.
 
   | Icona | Significato |
   |-------|-------------|
-  | fiamma fissa | riscaldamento acceso |
-  | fiamma che lampeggia | richiesta inviata, la centralina non ha ancora acceso (es. tempo minimo OFF) |
-  | fiamma vuota | richiesta finita, relè ancora acceso per il tempo minimo |
-  | `!` che lampeggia | si chiede calore ma la centralina è offline |
-  | fiocco | estate, raffrescamento richiesto |
+  | fiamma vuota | inverno, relè spento (nessuna richiesta) |
+  | fiamma piena | riscaldamento acceso |
+  | lampeggia piena/vuota | richiesta e relè non coincidono ancora (tempi minimi della centralina) |
+  | triangolo che lampeggia | si chiede calore ma la centralina è offline |
+  | fiocco sottile | estate, nessuna richiesta |
+  | fiocco pieno | estate, raffrescamento richiesto |
 
-  Senza centralina (o con zone dal nome diverso) la fiamma resta fissa come
-  prima.
+  L'icona non sparisce mai: è sempre piena o vuota.
+  Senza centralina (o con zone dal nome diverso) la fiamma segue solo la
+  richiesta del termostato.
 - Dopo 1 minuto senza interazioni il display si **attenua**; il numero si
   sposta di qualche pixel ogni 2 minuti (anti burn-in dell'OLED).
 - Facoltativo: **spegnimento completo** dopo N minuti senza toccarlo
