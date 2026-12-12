@@ -35,7 +35,7 @@ TEST(avvio_rele_spenti_e_mqtt_connesso) {
   CHECK_EQ_STR(mqtt.willMsg, "offline");
   CHECK(mqtt.willRetain);
   CHECK_EQ_STR(mqtt.retained["riscaldamento/centralina/availability"], "online");
-  CHECK(mqtt.subs.size() == 16);
+  CHECK(mqtt.subs.size() == 17);           // 4 zone x 4 topic + cmd
   CHECK_EQ_STR(mqtt.retained["riscaldamento/Sala/state"], "OFF");
 }
 
@@ -248,15 +248,138 @@ TEST(rollover_di_millis_a_49_giorni) {
   CHECK(!relayIsOn(2));
 }
 
-TEST(wifi_giu_riavvio_dopo_15_minuti_senza_cancellare_credenziali) {
+static std::string logText() {
+  static char buf[PZ_LOG_DUMP_SIZE];
+  logDump(buf, sizeof(buf));
+  return buf;
+}
+static bool logHas(const char* t) { return logText().find(t) != std::string::npos; }
+
+TEST(wifi_giu_portale_di_riserva_poi_riavvio) {
   boot();
   WiFi.st = WL_DISCONNECTED;
-  RUN_FOR(WIFI_REBOOT_MS - 60000);
+  RUN_FOR(WIFI_FALLBACK_MS - 30000);
+  CHECK(!portalActive);
+  CHECK(WiFi.reconnects >= 3);
+  RUN_FOR(60000);
+  CHECK(portalActive && fallbackPortal);           // dopo 5 min: rete ESP_Config
+  CHECK(wm.portalTimeout == PORTAL_TIMEOUT_S);
+  CHECK(!wm.getWebPortalActive());
+  CHECK(logHas("aperta (WiFi assente da 5 min)"));
+  RUN_FOR(PORTAL_TIMEOUT_S * 1000UL + 1000);
+  CHECK(!portalActive);                            // si chiude da sola: riprova la rete di casa
   CHECK(ESP.restarts == 0);
-  CHECK(WiFi.reconnects >= 10);
+  RUN_FOR(WIFI_FALLBACK_MS - 60000);               // altri 5 min di tentativi
+  CHECK(ESP.restarts == 0);
   RUN_FOR(120000);
+  CHECK(ESP.restarts >= 1);                        // circa 15 min in tutto
+  CHECK(wm.resets == 0);                           // credenziali mai cancellate
+}
+
+TEST(wifi_torna_prima_del_portale_di_riserva) {
+  boot();
+  WiFi.st = WL_DISCONNECTED;
+  RUN_FOR(120000);
+  WiFi.st = WL_CONNECTED;
+  RUN_FOR(WIFI_REBOOT_MS);
+  CHECK(!portalActive);
+  CHECK(ESP.restarts == 0);
+  CHECK(logHas("WiFi perso"));
+}
+
+TEST(portale_web_sempre_attivo_su_ip_di_casa) {
+  boot();
+  CHECK(wm.getWebPortalActive());
+  CHECK(wm.menu.size() && wm.menu[0] == "custom");
+  auto r = wm.server->get("/stato");
+  CHECK(r.code == 200 && r.body.find("Centralina riscaldamento") != std::string::npos);
+  CHECK(wm.server->get("/log").code == 200);
+  CHECK(MDNS.begun && MDNS.host == "centralina-risc");
+  CHECK(!ArduinoOTA.mdns && MDNS.arduinoPort == 8266);
+  CHECK(std::string(wm.customMenu).find("Stato e log") != std::string::npos);
+}
+
+TEST(stato_json_con_zone_attese_e_termostati) {
+  boot();
+  mqtt.inject("termostato/Sala/availability", "online");
+  mqtt.inject("termostato/Bagno/availability", "offline");
+  mqtt.inject("termostato/Sala/heating", "ON");
+  loop();
+  JsonDocument d;
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK_EQ_STR(d["fw"].as<const char*>(), FW_VERSION);
+  CHECK(d["mqtt"].as<bool>());
+  CHECK_EQ_STR(d["zone"][2]["nome"].as<const char*>(), "Sala");
+  CHECK(d["zone"][2]["richiesto"].as<bool>());
+  CHECK(!d["zone"][2]["rele"].as<bool>());
+  CHECK(d["zone"][2]["attesa_s"].as<int>() > 60);  // OFF minimo dopo l'avvio
+  CHECK_EQ_STR(d["zone"][2]["termostato"].as<const char*>(), "online");
+  CHECK_EQ_STR(d["zone"][0]["termostato"].as<const char*>(), "offline");
+  CHECK_EQ_STR(d["zone"][3]["termostato"].as<const char*>(), "?");
+  pastBootLockout();
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK(d["zone"][2]["rele"].as<bool>());
+  CHECK(d["zone"][2]["attesa_s"].as<int>() == 0);
+}
+
+TEST(log_relè_con_motivo) {
+  boot();
+  pastBootLockout();
+  mqtt.inject("termostato/Sala/heating", "ON");
+  loop();
+  CHECK(logHas("Sala: termostato chiede ON"));
+  CHECK(logHas("Sala: rele ON (richiesta)"));
+  mqtt.inject("termostato/Sala/season", "summer");
+  CHECK(logHas("Sala: stagione estate"));
+  CHECK(logHas("Sala: rele OFF (estate)"));
+  mqtt.inject("termostato/Bagno/heating", "ON");
+  RUN_FOR(MIN_ON_MS + 1000);
+  mqtt.inject("termostato/Bagno/availability", "offline");
+  CHECK(logHas("Bagno: rele OFF (termostato offline)"));
+  mqtt.inject("termostato/CameraGrande/heating", "ON");
+  RUN_FOR(SAFETY_MS + 60000);
+  CHECK(logHas("CameraGrande: nessun comando da 15 min"));
+  CHECK(logHas("CameraGrande: rele OFF (nessun comando da 15 min)"));
+  CHECK(logHas("Avvio firmware " FW_VERSION));
+  CHECK(logHas("MQTT connesso a broker:1883"));
+}
+
+TEST(heating_ripetuto_non_riempie_il_log) {
+  boot();
+  pastBootLockout();
+  uint32_t n0 = pzLogTotal;
+  for (int i = 0; i < 30; i++) { mqtt.inject("termostato/Sala/heating", "ON"); RUN_FOR(10000); }
+  CHECK(pzLogTotal - n0 <= 3);                     // "chiede ON" + "rele ON"
+}
+
+TEST(comando_mqtt_restart) {
+  boot();
+  pastBootLockout();
+  mqtt.inject("termostato/Sala/heating", "ON");
+  loop();
+  CHECK(relayIsOn(2));
+  mqtt.inject("riscaldamento/centralina/cmd", "restart");
+  RUN_FOR(RESTART_DELAY_MS + 200);
   CHECK(ESP.restarts >= 1);
-  CHECK(wm.resets == 0);
+  CHECK(!relayIsOn(2));                            // spento prima di riavviare
+}
+
+TEST(pagina_e_json_anche_con_rete_esp_config) {
+  boot();
+  g_pinIn[BUTTON_PINS[0]] = LOW;
+  g_pinIn[BUTTON_PINS[3]] = LOW;
+  RUN_FOR(COMBO_PORTAL_MS + 200);
+  CHECK(portalActive && !fallbackPortal);
+  CHECK(!wm.getWebPortalActive());
+  JsonDocument d;
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK_EQ_STR(d["portale"].as<const char*>(), "aperto");
+  g_pinIn[BUTTON_PINS[0]] = HIGH;
+  g_pinIn[BUTTON_PINS[3]] = HIGH;
+  RUN_FOR(PORTAL_TIMEOUT_S * 1000UL + 1000);
+  CHECK(!portalActive);
+  CHECK(wm.getWebPortalActive());                  // torna il portale sull'IP di casa
+  CHECK(wm.server->get("/stato").code == 200);
 }
 
 TEST(info_json_valido) {

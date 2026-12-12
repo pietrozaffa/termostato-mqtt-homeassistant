@@ -25,6 +25,7 @@ class PubSubClient {
   void setSocketTimeout(uint16_t) {}
   bool setBufferSize(uint16_t) { return true; }
   bool connected() { return isConnected; }
+  int state() { return isConnected ? 0 : -2; }
   bool connect(const char* id, const char* u, const char*, const char* wt, uint8_t, bool wr, const char* wm) {
     connectAttempts++;
     if (!connectOk) return false;

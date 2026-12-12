@@ -2,6 +2,16 @@
 // Il tempo è finto: millis() restituisce g_millis, delay() lo fa avanzare.
 #pragma once
 
+// Come sull'ESP8266: ARDUINO definito (serve alla vera Adafruit GFX). Le
+// estensioni Arduino di ArduinoJson restano spente: i mock non hanno Stream.
+#ifndef ARDUINO
+#define ARDUINO 10819
+#endif
+#define ARDUINOJSON_ENABLE_ARDUINO_STRING 0
+#define ARDUINOJSON_ENABLE_ARDUINO_STREAM 0
+#define ARDUINOJSON_ENABLE_ARDUINO_PRINT 0
+#define ARDUINOJSON_ENABLE_PROGMEM 0
+
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -39,6 +49,7 @@ inline void delay(uint32_t ms) { g_millis += ms; }
 #define INPUT_PULLUP 2
 #define CHANGE 3
 #define IRAM_ATTR
+#define PROGMEM
 
 enum { D0 = 16, D1 = 5, D2 = 4, D3 = 0, D4 = 2, D5 = 14, D6 = 12, D7 = 13, D8 = 15 };
 
@@ -57,11 +68,14 @@ inline void interrupts() {}
 
 #define constrain(amt, low, high) ((amt) < (low) ? (low) : ((amt) > (high) ? (high) : (amt)))
 #define F(s) (s)
+#define radians(d) ((d) * M_PI / 180.0)
 
 inline char* dtostrf(double v, signed char width, unsigned char prec, char* buf) {
   snprintf(buf, 32, "%*.*f", width, prec, v);   // il buffer del firmware è >= 12
   return buf;
 }
+
+inline void configTime(const char*, const char*) {}
 
 // ---------------- String ----------------
 class String {
@@ -69,6 +83,7 @@ class String {
   String(const char* s = "") : s_(s) {}
   String(const std::string& s) : s_(s) {}
   const char* c_str() const { return s_.c_str(); }
+  unsigned int length() const { return (unsigned int)s_.size(); }
  private:
   std::string s_;
 };

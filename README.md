@@ -148,14 +148,55 @@ aggiorna via rete (vedi *Aggiornamento OTA*).
 
 ---
 
-## Portale di configurazione
+## Portale web, stato e log
 
-Si apre da solo al primo avvio (o dopo un reset di fabbrica). Si può
-riaprire in qualsiasi momento **senza fermare il dispositivo**:
+Dalla versione 2.1 ogni dispositivo ha il suo portale **sempre raggiungibile
+dalla rete di casa**, senza fermarlo:
+
+- `http://<IP>` (l'IP che gli dà il router), oppure
+- `http://termostato-<zona>.local` / `http://centralina-risc.local`
+  (il nome `.local` funziona solo se PC e dispositivo sono nella stessa
+  rete/VLAN o se il router inoltra l'mDNS; l'IP funziona sempre se il
+  firewall lascia passare la porta 80).
+
+La **home** mostra un riquadro di stato (temperatura, setpoint e richiesta
+per il termostato; stato delle 4 zone per la centralina) e il menu di
+configurazione. Il pulsante **Stato e log** apre la pagina completa
+(`/stato`), che si aggiorna da sola ogni pochi secondi:
+
+- **Termostato:** temperatura corretta e lettura grezza del sensore,
+  setpoint, modo, stagione, richiesta, comando inviato alla centralina,
+  stato del sensore, WiFi (rete e segnale), MQTT, IP, tempo dall'avvio,
+  motivo dell'ultimo riavvio, firmware, memoria libera.
+- **Centralina:** per ogni zona relè, richiesta (con i secondi che mancano
+  se sta aspettando il tempo minimo), stagione, stato del termostato e
+  ultimo comando ricevuto; più WiFi, MQTT, IP, riavvii, firmware.
+- **Log eventi** (gli ultimi 40, dal più vecchio al più recente): avvio e
+  motivo del riavvio, WiFi e MQTT connessi/persi, comandi ricevuti (anche
+  quelli scartati), richiesta calore ON/OFF con temperatura e setpoint,
+  letture del sensore scartate e guasti, ogni accensione/spegnimento di relè
+  **con il motivo** (richiesta, fine richiesta, estate, termostato offline,
+  timeout di sicurezza, pulsante, aggiornamento...), portale, OTA, salvataggi.
+  L'ora è quella reale appena il dispositivo la prende da internet (NTP),
+  altrimenti il tempo dall'avvio (`+00:12:34`). Il log è in RAM: si azzera a
+  ogni riavvio.
+
+Gli stessi dati, per altri programmi: `/stato.json` e `/log` (testo).
+
+> Il portale non ha password: chiunque raggiunga il dispositivo in rete può
+> cambiarne la configurazione o caricare un firmware. Tienilo in una
+> rete/VLAN dedicata alla domotica, separata da firewall.
+
+### Rete `ESP_Config` (quando il WiFi di casa non c'è)
+
+Si apre da sola al primo avvio (o dopo un reset di fabbrica). Si può
+aprire a mano **senza fermare il dispositivo**:
 - **Termostato:** tieni premuto il pulsante dell'encoder **8 secondi**;
-- **Centralina:** tieni premuti insieme **Bagno + CameraGrande** per **3 secondi**.
+- **Centralina:** si apre **da sola se il WiFi manca da 5 minuti** (per 5
+  minuti, o finché qualcuno è collegato); con i pulsanti montati anche
+  tenendo premuti **Bagno + CameraGrande** per **3 secondi**.
 
-Aperto a mano, si chiude da solo dopo 5 minuti.
+Aperta a mano, si chiude da sola dopo 5 minuti.
 
 1. Connettiti alla rete **`ESP_Config-XXXX`** (XXXX = ultime cifre del chip,
    le vedi sul display del termostato), password **`pizaff123`**.
@@ -170,6 +211,9 @@ Aperto a mano, si chiude da solo dopo 5 minuti.
    - **Restart** / **Exit**.
 3. Salva: il dispositivo si riavvia con la nuova configurazione.
 
+È lo stesso menu del portale sulla rete di casa, comprese le pagine di stato
+e log.
+
 Se la password WiFi è sbagliata il portale **resta aperto** e puoi
 correggerla. Le credenziali stanno solo nella flash del dispositivo
 (`/net.json`), mai nel codice sorgente.
@@ -180,7 +224,8 @@ parte dei topic MQTT (`termostato/Sala/...`) e del nome di rete
 
 **Reset di fabbrica** (cancella WiFi, MQTT e impostazioni):
 - **Termostato:** tieni premuto il tasto **FLASH** per 5 secondi;
-- **Centralina:** tieni premuti **Bagno + CameraGrande** per 15 secondi.
+- **Centralina:** tieni premuti **Bagno + CameraGrande** per 15 secondi
+  (senza pulsanti: collega D6 e D4 a GND con due fili, a centralina accesa).
 
 ---
 
@@ -196,7 +241,8 @@ Due modi, entrambi senza cavo:
    ESP8266, cartella `tools/`). Serve la porta UDP/TCP 8266 aperta verso il
    dispositivo.
 2. **Dal portale web** — *Sketch → Esporta binario compilato* in Arduino
-   IDE, poi apri il portale e usa **Update**.
+   IDE (o scarica il `.bin` dalla build su GitHub), apri `http://<IP>` del
+   dispositivo e usa **Update**.
 
 Durante l'aggiornamento il termostato mostra la barra di avanzamento; la
 centralina **spegne tutti i relè** prima di iniziare. Al riavvio tutto
@@ -207,17 +253,40 @@ riparte dallo stato salvato.
 ## Uso quotidiano
 
 ### Termostato da stanza
-- **Ruota l'encoder** → il primo scatto mostra il setpoint, i successivi lo
-  cambiano (0.5 °C a scatto).
+- **Ruota l'encoder** → il primo scatto mostra il setpoint (etichetta `SET`),
+  i successivi lo cambiano (0.5 °C a scatto).
+- **Pressione breve** → schermata info per 8 s: IP, nome `.local`, segnale
+  WiFi, MQTT, zona e versione. Un'altra pressione la chiude.
 - **Pressione lunga (2–8 s)** sul pulsante encoder → alterna inverno/estate.
-- **Pressione 8 s** → apre il portale di configurazione.
-- Il display mostra la temperatura ambiente, con 🔥/❄️ quando c'è richiesta
-  attiva, `OFF` se il termostato è spento, e due indicatori in basso a destra
-  (WiFi ● / MQTT ■, pieni = connessi).
+- **Pressione 8 s** → apre la rete `ESP_Config`; il display alterna le
+  istruzioni e la temperatura (etichetta `CONFIG` = modalità configurazione).
+- Il display mostra la temperatura ambiente in grande, il setpoint in piccolo
+  a destra (`►21.5`), `OFF` se il termostato è spento e in basso a destra il
+  simbolo WiFi e le frecce ⇅ di MQTT (barrati quando la connessione manca). L'icona in alto a
+  destra segue il **relè vero** della centralina (`riscaldamento/<Zona>/state`):
+
+  | Icona | Significato |
+  |-------|-------------|
+  | fiamma vuota | inverno, relè spento (nessuna richiesta) |
+  | fiamma piena | riscaldamento acceso |
+  | lampeggia piena/vuota | richiesta e relè non coincidono ancora (tempi minimi della centralina) |
+  | triangolo che lampeggia | si chiede calore ma la centralina è offline |
+  | fiocco a righe sottili | estate, nessuna richiesta |
+  | fiocco in un dischetto pieno | estate, raffrescamento richiesto |
+
+  L'icona non sparisce mai: è sempre piena o vuota.
+  Senza centralina (o con zone dal nome diverso) la fiamma segue solo la
+  richiesta del termostato.
 - Dopo 1 minuto senza interazioni il display si **attenua**; il numero si
   sposta di qualche pixel ogni 2 minuti (anti burn-in dell'OLED).
+- Facoltativo: **spegnimento completo** dopo N minuti senza toccarlo
+  (portale → Setup → "Spegni il display dopo minuti", 0 = mai, predefinito).
+  Il primo tocco dell'encoder lo riaccende soltanto, senza cambiare nulla;
+  resta acceso con sensore guasto o rete `ESP_Config` aperta.
 
 ### Centralina
+I 4 pulsanti sono **facoltativi**: senza, gli ingressi restano a riposo e
+tutto si comanda da termostati, Home Assistant e portale web.
 - **Pressione breve** su un pulsante zona → accende/spegne manualmente quella
   zona. Rispetta i tempi minimi ON/OFF e vale finché non arriva il prossimo
   comando del termostato (entro 10 s se è online): è pensata per le zone senza
@@ -259,6 +328,18 @@ La centralina, per ogni zona, pubblica sotto `riscaldamento/<Zona>/...`:
 
 Più `riscaldamento/centralina/availability` (`online`/`offline`, LWT) e
 `riscaldamento/centralina/info` (JSON diagnostico).
+
+**Comandi:** `termostato/<Zona>/cmd` e `riscaldamento/centralina/cmd`
+accettano `restart` (riavvio; la centralina spegne prima i relè). Utile da
+un pulsante di Home Assistant:
+
+```yaml
+mqtt:
+  button:
+    - name: "Riavvia centralina riscaldamento"
+      command_topic: "riscaldamento/centralina/cmd"
+      payload_press: "restart"
+```
 
 ### Esempio configurazione Home Assistant (per zona)
 
@@ -322,9 +403,10 @@ Il sensore è considerato guasto dopo **3 letture errate consecutive**
 ### Rete e memoria (affidabilità)
 
 - Il WiFi si riconnette da solo; se resta giù a lungo il dispositivo
-  ritenta ogni minuto e si riavvia dopo 10 min (termostato) / 15 min
-  (centralina). **Le credenziali non vengono mai cancellate** da questi
-  tentativi.
+  ritenta ogni minuto e si riavvia dopo 10 min (termostato) / circa 15 min
+  (centralina, che a metà apre per 5 minuti la rete `ESP_Config` per poter
+  cambiare WiFi anche senza pulsanti). **Le credenziali non vengono mai
+  cancellate** da questi tentativi.
 - Se all'accensione il WiFi non c'è (es. router ancora spento dopo un
   blackout) il dispositivo **non** apre il portale: aspetta la rete.
 - Configurazione e stato (setpoint, modo) sono in due file separati su
@@ -338,14 +420,16 @@ Il sensore è considerato guasto dopo **3 letture errate consecutive**
 
 La logica dei due firmware (isteresi, tempi minimi e timeout dei relè,
 stagioni, guasto sensore, MQTT, salvataggio in flash, pulsanti, OTA,
-migrazione da v1) è coperta da test che girano sul PC, senza schede:
+migrazione da v1, pagine di stato, log, portale di riserva) è coperta da test che girano sul PC, senza schede:
 
 ```bash
 make -C test/host test
 ```
 
-Compilano i `.ino` veri contro dei finti GPIO/WiFi/MQTT/flash/display
-(`test/host/mocks/`) con un orologio simulato. Ogni push su GitHub esegue i
+Compilano i `.ino` veri contro dei finti GPIO/WiFi/MQTT/flash
+(`test/host/mocks/`) con un orologio simulato. Il display usa la vera
+libreria Adafruit GFX (presa da `~/Documents/Arduino/libraries` o scaricata),
+quindi i test controllano i pixel reali dell'OLED. Ogni push su GitHub esegue i
 test e compila entrambi i firmware per NodeMCU
 (`.github/workflows/firmware.yml`), allegando i `.bin` alla build.
 
@@ -355,15 +439,20 @@ test e compila entrambi i firmware per NodeMCU
 
 - **Nessuna cifratura verso il broker MQTT** (niente TLS): adeguato per una
   LAN domestica fidata (meglio se in una VLAN dedicata alla domotica).
-- **Portale protetto da una password fissa** (`pizaff123`, costante
-  `AP_PASS` nel codice): il portale però è attivo solo quando lo apri tu o al
-  primo avvio, e la pagina *Update* è raggiungibile solo mentre è aperto.
+- **Portale web senza password** sulla rete di casa (configurazione e
+  *Update* compresi) e rete `ESP_Config` con password fissa (`pizaff123`,
+  costante `AP_PASS` nel codice): pensato per una VLAN domotica isolata.
+- **Log solo in RAM**: si perde a ogni riavvio (resta il motivo dell'ultimo
+  riavvio). Mentre la centralina ha la rete `ESP_Config` aperta senza WiFi,
+  non riprova la rete di casa (limite della libreria WiFiManager): per
+  questo quella rete si chiude da sola dopo 5 minuti.
 - **Durante il salvataggio di una nuova rete WiFi** dal portale la
   centralina resta occupata fino a 20 s (tentativo di connessione): i relè
   restano nello stato in cui sono.
 - Se nel portale inserisci una password WiFi sbagliata e poi chiudi il
-  portale, il dispositivo continuerà a provare quella: riapri il portale col
-  pulsante e correggila.
+  portale, il dispositivo continuerà a provare quella: riapri il portale
+  (encoder sul termostato; sulla centralina si riapre da sola dopo 5 minuti
+  senza WiFi) e correggila.
 
 ---
 

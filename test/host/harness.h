@@ -9,6 +9,7 @@
 #include "ArduinoOTA.h"
 #include "Wire.h"
 #include "DallasTemperature.h"
+#include "ESP8266mDNS.h"
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -25,6 +26,7 @@ FSMock LittleFS;
 FSMock SPIFFS;
 ArduinoOTAMock ArduinoOTA;
 TwoWireMock Wire;
+MDNSMock MDNS;
 
 struct TestCase { const char* name; void (*fn)(); };
 static std::vector<TestCase>& registry() { static std::vector<TestCase> r; return r; }

@@ -15,7 +15,8 @@ struct ArduinoOTAMock {
   void onEnd(std::function<void()> f) { endCb = f; }
   void onProgress(std::function<void(unsigned int, unsigned int)> f) { progressCb = f; }
   void onError(std::function<void(ota_error_t)> f) { errorCb = f; }
-  void begin() { begun = true; }
+  bool mdns = true;
+  void begin(bool useMDNS = true) { begun = true; mdns = useMDNS; }
   void handle() {}
 };
 extern ArduinoOTAMock ArduinoOTA;

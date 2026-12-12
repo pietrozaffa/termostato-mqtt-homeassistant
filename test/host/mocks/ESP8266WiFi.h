@@ -7,7 +7,10 @@ enum { WIFI_NONE_SLEEP = 0 };
 
 class IPAddress {
  public:
-  String toString() const { return String("192.168.1.50"); }
+  explicit IPAddress(const std::string& s = "192.168.1.50") : s_(s) {}
+  String toString() const { return String(s_); }
+ private:
+  std::string s_;
 };
 
 // Volutamente SENZA disconnect(): sull'ESP8266 cancella le credenziali salvate.
@@ -17,8 +20,11 @@ struct WiFiMock {
   int reconnects = 0;
   bool persistentFlag = true;
   wl_status_t status() { return st; }
-  IPAddress localIP() { return IPAddress(); }
+  std::string ip = "192.168.1.50";
+  IPAddress localIP() { return IPAddress(ip); }
   int RSSI() { return -55; }
+  std::string ssid = "WiFi-Casa";
+  String SSID() { return String(ssid); }
   void persistent(bool p) { persistentFlag = p; }
   void mode(int) {}
   void hostname(const char*) {}
