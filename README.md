@@ -28,6 +28,7 @@ Entrambi i firmware si aggiornano **via OTA** (da Arduino IDE o caricando il
 | `sketch_termiostati_mqtt_per_homeassistant_V1/` | Firmware del termostato da stanza (ESP8266 + DS18B20 + OLED + encoder) |
 | `centralina_termostati_4rele/` | Firmware della centralina (ESP8266 + 4 relè + 4 pulsanti) |
 | `homeassistant/` | Esempi di configurazione Home Assistant |
+| `test/host/` | Test della logica dei firmware che girano sul PC (`make -C test/host test`) |
 | `images/` | Foto della realizzazione |
 | `termostato v1 v13.3mf` | Case del termostato pronto per la stampa 3D (progetto slicer) |
 
@@ -218,9 +219,14 @@ riparte dallo stato salvato.
 
 ### Centralina
 - **Pressione breve** su un pulsante zona → accende/spegne manualmente quella
-  zona (bypassa i tempi minimi, utile in manutenzione).
+  zona. Rispetta i tempi minimi ON/OFF e vale finché non arriva il prossimo
+  comando del termostato (entro 10 s se è online): è pensata per le zone senza
+  termostato o con termostato spento/scollegato.
 - **Pressione lunga (≥2s)** su un pulsante qualsiasi → **spegnimento
-  immediato di tutte le zone** (sicurezza).
+  immediato di tutte le zone** (sicurezza, ignora l'ON minimo). Non è un
+  blocco: se i termostati continuano a chiedere calore, le zone si
+  riaccendono dopo l'OFF minimo di 2 minuti. Per fermare tutto a lungo metti i
+  termostati in `off` o `summer`.
 - Le zone seguono automaticamente i comandi dei termostati via MQTT.
 
 ---
@@ -234,7 +240,7 @@ Ogni termostato pubblica/riceve sotto `termostato/<Zona>/...`:
 | `.../temperature` | termostato → HA | numero (°C) | retained |
 | `.../setpoint` | termostato → HA | numero (°C) | retained |
 | `.../setpoint_cmd` | HA → termostato | numero (°C), 5–30 | |
-| `.../heating` | termostato → **centralina** | `ON` / `OFF` | richiesta, retained |
+| `.../heating` | termostato → **centralina** | `ON` / `OFF` | richiesta di riscaldamento, retained; sempre `OFF` in estate |
 | `.../action` | termostato → HA | `heating` / `cooling` / `idle` / `off` | retained |
 | `.../mode` | termostato → HA | `off` / `heat` / `cool` | retained |
 | `.../mode_cmd` | HA → termostato | `off` / `heat` / `cool` | |
@@ -325,6 +331,23 @@ Il sensore è considerato guasto dopo **3 letture errate consecutive**
   LittleFS, scritti in modo atomico (file temporaneo + rinomina): un blackout
   durante il salvataggio lascia il file precedente intatto. Lo stato si salva
   solo se cambia davvero, 10 s dopo l'ultima modifica.
+
+---
+
+## Test
+
+La logica dei due firmware (isteresi, tempi minimi e timeout dei relè,
+stagioni, guasto sensore, MQTT, salvataggio in flash, pulsanti, OTA,
+migrazione da v1) è coperta da test che girano sul PC, senza schede:
+
+```bash
+make -C test/host test
+```
+
+Compilano i `.ino` veri contro dei finti GPIO/WiFi/MQTT/flash/display
+(`test/host/mocks/`) con un orologio simulato. Ogni push su GitHub esegue i
+test e compila entrambi i firmware per NodeMCU
+(`.github/workflows/firmware.yml`), allegando i `.bin` alla build.
 
 ---
 

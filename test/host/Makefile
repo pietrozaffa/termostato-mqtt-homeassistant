@@ -1,0 +1,47 @@
+# Test "host" dei firmware: compilano i .ino veri sul PC contro i mock in
+# mocks/ e ne verificano la logica (isteresi, tempi minimi, MQTT, flash...).
+#
+#   make test                       # compila ed esegue tutto
+#   make test ARDUINOJSON_DIR=...   # se ArduinoJson non è nella cartella standard
+#
+# ArduinoJson è l'unica libreria vera usata (header-only). Di default si usa
+# quella installata da Arduino IDE / arduino-cli; se manca, viene scaricata.
+
+ARDUINOJSON_VERSION ?= v7.4.3
+ARDUINO_LIBS ?= $(HOME)/Documents/Arduino/libraries
+ifneq ($(wildcard $(ARDUINO_LIBS)/ArduinoJson/src/ArduinoJson.h),)
+  ARDUINOJSON_DIR ?= $(ARDUINO_LIBS)/ArduinoJson/src
+else
+  ifneq ($(wildcard $(HOME)/Arduino/libraries/ArduinoJson/src/ArduinoJson.h),)
+    ARDUINOJSON_DIR ?= $(HOME)/Arduino/libraries/ArduinoJson/src
+  else
+    ARDUINOJSON_DIR ?= build/ArduinoJson/src
+  endif
+endif
+
+CXX ?= c++
+CXXFLAGS ?= -std=c++17 -g -O0 -Wall -Wno-unused-function -Wno-unused-variable \
+            -Wno-format-truncation -Wno-unknown-warning-option -fsanitize=address,undefined
+INCLUDES = -Imocks -I$(ARDUINOJSON_DIR)
+
+SKETCH_C = ../../centralina_termostati_4rele/centralina_termostati_4rele.ino
+SKETCH_T = ../../sketch_termiostati_mqtt_per_homeassistant_V1/sketch_termiostati_mqtt_per_homeassistant_V1.ino
+
+.PHONY: test clean
+test: build/test_centralina build/test_termostato
+	./build/test_centralina
+	./build/test_termostato
+
+build/ArduinoJson/src/ArduinoJson.h:
+	git clone --quiet --depth 1 --branch $(ARDUINOJSON_VERSION) https://github.com/bblanchon/ArduinoJson.git build/ArduinoJson
+
+build/test_centralina: test_centralina.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_C) | $(ARDUINOJSON_DIR)/ArduinoJson.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -o $@
+
+build/test_termostato: test_termostato.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_T) | $(ARDUINOJSON_DIR)/ArduinoJson.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -o $@
+
+clean:
+	rm -rf build
