@@ -31,6 +31,13 @@ ogni punto: per ognuno cita file e riga, non un'impressione.
   accettato dal portale (virgole, caratteri speciali nelle zone).
 - Buffer: `strlcpy`/`snprintf` con `sizeof`, payload MQTT troncati in modo sicuro.
 
+## Compilazione Arduino
+- I test host includono il `.ino` come C++ normale e **non** vedono i prototipi
+  che l'IDE Arduino genera da solo: dopo i test compila davvero (skill
+  `compila-firmware`).
+- Ogni `enum`/`struct` usato come parametro o ritorno di una funzione va
+  definito **prima della prima funzione** dello sketch.
+
 ## Contratto MQTT
 - Topic e payload coincidono con le tabelle *Protocollo MQTT* del README e con
   `homeassistant/*.yaml`. Se cambi un topic, aggiorna tutti e tre.

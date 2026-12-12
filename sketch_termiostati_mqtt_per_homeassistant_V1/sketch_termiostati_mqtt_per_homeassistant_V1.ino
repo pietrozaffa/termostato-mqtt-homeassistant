@@ -22,6 +22,8 @@
  *   arriva più alla centralina del riscaldamento (resta in action=cooling).
  * - Correzione sensore normalizzata ("-2,5" -> "-2.50"): con la virgola il
  *   JSON di .../info non era valido.
+ * - Compila di nuovo con Arduino IDE / arduino-cli: enum Screen spostato prima
+ *   dei prototipi generati in automatico.
  *
  * v2.0.0
  * - Un solo firmware per tutte le stanze: zona, correzione sensore, MQTT e
@@ -57,6 +59,11 @@
 #else
   #define JSON_DOC(name, size) DynamicJsonDocument name(size)
 #endif
+
+// Tipi usati come parametri di funzione: vanno definiti prima della prima
+// funzione dello sketch, perché l'IDE Arduino inserisce lì i prototipi che
+// genera in automatico (altrimenti: "'Screen' was not declared in this scope").
+enum Screen { SCR_AMBIENT, SCR_SETPOINT, SCR_SEASON, SCR_ALERT };
 
 // ===================== PIN =====================
 #define PIN_FLASH    0    // GPIO0 (tasto FLASH): tenuto 5 s = reset di fabbrica
@@ -187,7 +194,6 @@ void IRAM_ATTR encISR() {
 }
 
 // ===================== UI =====================
-enum Screen { SCR_AMBIENT, SCR_SETPOINT, SCR_SEASON, SCR_ALERT };
 Screen   screen = SCR_AMBIENT;
 uint32_t screenSince = 0;
 uint32_t lastActivity = 0;
