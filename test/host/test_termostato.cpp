@@ -712,6 +712,77 @@ TEST(icone_wifi_e_mqtt_barrate_quando_manca_la_connessione) {
   CHECK(areaPixels(SCREEN_WIDTH - ICON_W, 12, SCREEN_WIDTH - 1, 19) > 0);   // setpoint intatto
 }
 
+// Centralina spenta di colpo, senza che il broker pubblichi il suo LWT:
+// basta il silenzio dello stato della zona per mostrare il triangolo.
+TEST(triangolo_se_la_centralina_tace_anche_senza_lwt) {
+  boot();
+  callHeat();
+  // la centralina è viva: ripubblica lo stato ogni 5 s
+  for (int i = 0; i < 12; i++) { mqtt.inject("riscaldamento/Sala/state", "OFF"); RUN_FOR(5000); }
+  CHECK(!ctrlDown());
+  CHECK(iconAtPhase(1) > 0 && iconAtPhase(1) < iconAtPhase(0));   // lampeggia (attesa relè)
+  int fiamma = iconAtPhase(0);
+  // spenta: nessun messaggio, nessun LWT
+  RUN_FOR(CTRL_SILENT_MS - 6000);
+  CHECK(!ctrlDown());
+  RUN_FOR(7000);
+  CHECK(ctrlDown());
+  int avviso = iconAtPhase(0);
+  CHECK(avviso > 0 && avviso != fiamma);          // triangolo
+  CHECK(logHas("Centralina non risponde"));
+  JSON_DOC(doc, 1024);
+  CHECK(!deserializeJson(doc, wm.server->get("/stato.json").body));
+  CHECK_EQ_STR(doc["centralina"].as<const char*>(), "non risponde");
+  // torna
+  mqtt.inject("riscaldamento/Sala/state", "ON");
+  RUN_FOR(200);
+  CHECK(!ctrlDown());
+  CHECK(logHas("Centralina di nuovo raggiungibile"));
+}
+
+// La centralina risponde (stato ogni 5 s) ma non accende mai il relè.
+TEST(triangolo_se_la_richiesta_non_viene_eseguita_entro_5_min) {
+  boot();
+  callHeat();
+  auto heartbeat = [](uint32_t ms, const char* v) {
+    for (uint32_t t = 0; t < ms; t += 5000) { mqtt.inject("riscaldamento/Sala/state", v); RUN_FOR(5000); }
+  };
+  heartbeat(RELAY_WAIT_MS - 30000, "OFF");        // attesa lunga ma ancora normale
+  CHECK(!ctrlDown());
+  heartbeat(40000, "OFF");
+  CHECK(ctrlDown());
+  CHECK(iconAtPhase(0) != iconAtPhase(1));
+  CHECK(logHas("Centralina non accende il rele"));
+  JSON_DOC(doc, 1024);
+  CHECK(!deserializeJson(doc, wm.server->get("/stato.json").body));
+  CHECK_EQ_STR(doc["centralina"].as<const char*>(), "non accende il rel\u00e8");
+  heartbeat(10000, "ON");                         // finalmente acceso
+  CHECK(!ctrlDown());
+  CHECK(logHas("Richiesta di nuovo allineata"));
+}
+
+TEST(attesa_normale_della_centralina_non_da_allarme) {
+  boot();
+  setTemp(21.0f);
+  for (int ciclo = 0; ciclo < 3; ciclo++) {       // richiesta, 2-4 min di attesa, acceso
+    callHeat();
+    for (uint32_t t = 0; t < 230000; t += 5000) { mqtt.inject("riscaldamento/Sala/state", "OFF"); RUN_FOR(5000); }
+    CHECK(!ctrlDown());
+    mqtt.inject("riscaldamento/Sala/state", "ON");
+    setTemp(25.0f);
+    mqtt.inject("riscaldamento/Sala/state", "OFF");
+  }
+  CHECK(!logHas("non accende"));
+}
+
+TEST(nessun_falso_allarme_senza_centralina_con_quel_nome) {
+  boot();
+  callHeat();
+  RUN_FOR(5 * 60000UL);                           // nessuno stato mai ricevuto
+  CHECK(!ctrlDown());
+  CHECK(iconAtPhase(0) == iconAtPhase(1));        // fiamma fissa, come prima
+}
+
 // Cambio di stagione con la temperatura dentro la banda di isteresi: la
 // richiesta della stagione vecchia non deve passare a quella nuova.
 TEST(cambio_stagione_non_eredita_la_richiesta) {
