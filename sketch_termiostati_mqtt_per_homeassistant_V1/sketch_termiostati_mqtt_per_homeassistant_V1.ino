@@ -34,6 +34,12 @@
  *   riaccende soltanto, senza cambiare nulla.
  * - Con la rete ESP_Config aperta il display alterna le istruzioni e la
  *   temperatura (etichetta CONFIG).
+ * - Triangolo "centralina ferma" anche senza il suo LWT: basta che lo stato
+ *   della zona (ripubblicato dalla centralina ogni 5 s) manchi da 30 s,
+ *   oppure se si chiede calore da 5 min e il relè resta spento.
+ * - Correzione: cambiando stagione con la temperatura dentro la banda di
+ *   isteresi la richiesta della stagione precedente restava attiva (es. da
+ *   estate a inverno a 21.1 con setpoint 21: heating=ON). Ora si azzera.
  *
  * v2.1.0
  * - Portale web sempre raggiungibile dall'IP di casa (http://<IP> o
@@ -126,6 +132,11 @@ const uint32_t ALERT_MS           = 2500;
 const uint32_t INFO_SHOW_MS       = 8000;     // schermata info (pressione breve encoder)
 const uint32_t BLINK_MS           = 500;      // icona lampeggiante: mezzo secondo accesa, mezzo spenta
 const uint16_t OLED_OFF_MAX_MIN   = 240;
+const uint32_t CTRL_SILENT_MS     = 30000;    // nessuno stato dalla centralina da 30 s = non risponde
+                                              // (la centralina lo ripubblica ogni 5 s, anche la v1)
+const uint32_t RELAY_WAIT_MS      = 300000;   // richiesta ON ma relè ancora OFF da 5 min = non esegue
+                                              // (attesa normale massima ~4 min: OFF minimo 2 min
+                                              //  + 2 min dopo un riavvio della centralina)
 const uint32_t DIM_AFTER_MS       = 60000;    // OLED attenuato dopo 1 min senza interazione
 const uint32_t SHIFT_PERIOD_MS    = 120000;   // micro-spostamento anti burn-in ogni 2 min
 const uint32_t RENDER_PERIOD_MS   = 150;
@@ -210,7 +221,12 @@ const char* T_CTRL_AVAIL = "riscaldamento/centralina/availability";
 
 // Stato letto dalla centralina: -1 = non noto (ancora nessun messaggio)
 int8_t relayState = -1;   // riscaldamento/<Zona>/state: 1 = relè acceso
-int8_t ctrlOnline = -1;   // centralina: 1 = online, 0 = offline
+int8_t ctrlOnline = -1;   // centralina: 1 = online, 0 = offline (LWT)
+uint32_t lastRelayMsg = 0;   // ultimo riscaldamento/<Zona>/state ricevuto
+uint32_t mqttSince    = 0;   // ultima connessione MQTT riuscita
+bool     ctrlSilent   = false;
+uint32_t relayWaitSince = 0;   // da quando si chiede calore con il relè spento (0 = no)
+bool     ctrlStuck    = false; // la centralina risponde ma il relè non si accende
 
 // ===================== SENSORE =====================
 OneWire oneWire(PIN_ONEWIRE);
@@ -548,12 +564,42 @@ void drawTag(const char* t) {
   display.setTextColor(SSD1306_WHITE);
 }
 
+// Centralina ferma: lo dice il suo LWT (availability=offline, arriva dal broker
+// dopo ~45 s) oppure il silenzio: niente stato della zona da CTRL_SILENT_MS
+// mentre il termostato è connesso. Il silenzio si valuta solo se uno stato è
+// già arrivato almeno una volta (zona con lo stesso nome nella centralina).
+bool ctrlDown() { return ctrlOnline == 0 || ctrlSilent || ctrlStuck; }
+
+void checkCtrlSilence() {
+  bool silent = mqtt.connected() && relayState >= 0 &&
+                millis() - mqttSince >= CTRL_SILENT_MS &&
+                millis() - lastRelayMsg >= CTRL_SILENT_MS;
+  if (silent != ctrlSilent) {
+    ctrlSilent = silent;
+    if (silent) logEvent("Centralina non risponde: nessuno stato da %lu s", (unsigned long)(CTRL_SILENT_MS / 1000));
+    else        logEvent("Centralina di nuovo raggiungibile");
+  }
+  // Timeout della richiesta: si chiede calore, la centralina risponde, ma il
+  // relè resta spento oltre l'attesa massima normale (es. centralina in
+  // estate, pulsante "tutto spento" premuto di continuo, relè guasto).
+  bool waiting = heatingRequest() && relayState == 0 && !ctrlSilent && ctrlOnline != 0;
+  if (!waiting) relayWaitSince = 0;
+  else if (!relayWaitSince) relayWaitSince = millis() ? millis() : 1;
+  bool stuck = relayWaitSince && millis() - relayWaitSince >= RELAY_WAIT_MS;
+  if (stuck != ctrlStuck) {
+    ctrlStuck = stuck;
+    if (stuck) logEvent("Centralina non accende il rele: richiesta inviata da %lu min", (unsigned long)(RELAY_WAIT_MS / 60000));
+    else       logEvent("Richiesta di nuovo allineata con la centralina");
+  }
+}
+
 // Icona in alto a destra: sempre visibile, piena o vuota.
 //   inverno: fiamma piena = relè acceso, vuota = spento; se la richiesta del
 //            termostato e il relè non coincidono ancora (tempi minimi della
 //            centralina) lampeggia tra piena e vuota. Stato del relè non noto
 //            (niente centralina): segue la richiesta.
-//   centralina offline mentre si chiede calore: triangolo che lampeggia.
+//   centralina offline o muta da 30 s mentre si chiede calore: triangolo
+//            che lampeggia.
 //   estate:  fiocco in un dischetto pieno = raffrescamento richiesto,
 //            fiocco a righe sottili = a riposo.
 void drawHeatIcon() {
@@ -574,7 +620,7 @@ void drawHeatIcon() {
     icon = ICON_SNOW_EMPTY;
   } else {
     bool req = heatingRequest();
-    if (req && ctrlOnline == 0) {
+    if (req && ctrlDown()) {
       icon = blinkPhase() ? ICON_WARN : ICON_FLAME_EMPTY;
     } else {
       bool relayOn = relayState < 0 ? req : relayState == 1;
@@ -756,7 +802,16 @@ void updateContrast() {
 //                     LOGICA TERMOSTATO
 // ============================================================
 void updateHeating() {
+  static bool lastWinter = st.winter;
   bool prev = callForHeat;
+  // Cambio di stagione: la richiesta dell'altra stagione non vale più (con la
+  // temperatura dentro la banda di isteresi resterebbe accesa: es. estate ->
+  // inverno a 21.1 con setpoint 21 chiederebbe calore).
+  if (st.winter != lastWinter) {
+    if (callForHeat) logEvent("Richiesta %s OFF (cambio stagione)", lastWinter ? "calore" : "raffrescamento");
+    lastWinter = st.winter;
+    callForHeat = prev = false;
+  }
   if (!st.enabled || isnan(tempC)) {
     callForHeat = false;
   } else if (st.winter) {
@@ -965,6 +1020,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   suffix = suffix ? suffix + 1 : topic;
 
   if (strcmp(topic, tRelay) == 0) {
+    lastRelayMsg = millis();
     int8_t v = strcmp(m, "on") == 0 ? 1 : (strcmp(m, "off") == 0 ? 0 : relayState);
     if (v != relayState && v >= 0) logEvent("Rele in centralina %s", v ? "ON" : "OFF");
     relayState = v;
@@ -1042,6 +1098,7 @@ void ensureMqtt() {
   mqtt.subscribe(tModeCmd);
   mqtt.subscribe(tSeasonCmd);
   mqtt.subscribe(tCmd);
+  mqttSince = millis();
   mqtt.subscribe(tRelay);          // stato vero del relè, per l'icona sul display
   mqtt.subscribe(T_CTRL_AVAIL);
   mqtt.publish(tAvail, "online", true);
@@ -1125,7 +1182,8 @@ e('ic').textContent=s.action=='heating'?'🔥':(s.action=='cooling'?'❄️':'')
 var t=e('tb');t.textContent='';
 t.appendChild(row('Richiesta',s.action=='heating'?'calore ON':(s.action=='cooling'?'raffrescamento ON':(s.action=='off'?'spento':'nessuna')),s.action=='idle'||s.action=='off'?'':'on'));
 t.appendChild(row('Comando alla centralina',s.heating));
-t.appendChild(row('Rel\u00e8 in centralina',s.centralina=='offline'?'centralina OFFLINE':(s.rele==null?'non noto':s.rele),s.centralina=='offline'?'ko':(s.rele=='ON'?'on':'')));
+var cd=s.centralina=='offline'||s.centralina=='non risponde';
+t.appendChild(row('Rel\u00e8 in centralina',cd?'centralina '+s.centralina.toUpperCase():(s.rele==null?'non noto':s.rele),cd?'ko':(s.rele=='ON'?'on':'')));
 t.appendChild(row('Stagione',s.season=='winter'?'inverno':'estate'));
 t.appendChild(row('Sensore',s.sensor=='ok'?'OK':'GUASTO',s.sensor=='ok'?'ok':'ko'));
 t.appendChild(row('Lettura grezza',s.raw==null?'--':s.raw.toFixed(2)+' °C (correzione '+s.offset+')'));
@@ -1180,7 +1238,9 @@ void buildStatusJson(char* buf, size_t n) {
   j.key("heating").str(heatingRequest() ? "ON" : "OFF");
   j.key("sensor").str(sensorError ? "error" : "ok");
   if (relayState < 0) j.key("rele").null(); else j.key("rele").str(relayState ? "ON" : "OFF");
-  if (ctrlOnline < 0) j.key("centralina").null(); else j.key("centralina").str(ctrlOnline ? "online" : "offline");
+  if (ctrlDown())          j.key("centralina").str(ctrlOnline == 0 ? "offline" : (ctrlSilent ? "non risponde" : "non accende il rel\u00e8"));
+  else if (ctrlOnline < 0) j.key("centralina").null();
+  else                     j.key("centralina").str("online");
   j.key("display_off_min").integer((long)oledOffMin);
   j.key("portal").boolean(portalActive);
   j.key("ota").boolean(otaStarted);
@@ -1481,6 +1541,7 @@ void loop() {
     mqtt.loop();
     trackNet();
     connectionAlerts();
+    checkCtrlSilence();
   }
 
   handleSensor();

@@ -270,11 +270,20 @@ riparte dallo stato salvato.
   | fiamma vuota | inverno, relè spento (nessuna richiesta) |
   | fiamma piena | riscaldamento acceso |
   | lampeggia piena/vuota | richiesta e relè non coincidono ancora (tempi minimi della centralina) |
-  | triangolo che lampeggia | si chiede calore ma la centralina è offline |
+  | triangolo che lampeggia | si chiede calore ma la centralina non c'è o non esegue (vedi sotto) |
   | fiocco a righe sottili | estate, nessuna richiesta |
   | fiocco in un dischetto pieno | estate, raffrescamento richiesto |
 
   L'icona non sparisce mai: è sempre piena o vuota.
+
+  Il triangolo compare, mentre si chiede calore, in uno di questi casi:
+  - la centralina è **offline** (LWT dal broker, circa 45 s dopo lo spegnimento);
+  - la centralina **tace**: lo stato della zona, che ripubblica ogni 5 s,
+    manca da **30 s** (funziona anche se il broker non pubblica l'LWT);
+  - la centralina risponde ma il relè resta **spento da 5 minuti** (l'attesa
+    normale massima è circa 4 minuti: es. centralina in estate o relè guasto).
+
+  Ogni caso finisce nel log e nella pagina di stato ("Relè in centralina").
   Senza centralina (o con zone dal nome diverso) la fiamma segue solo la
   richiesta del termostato.
 - Dopo 1 minuto senza interazioni il display si **attenua**; il numero si
@@ -323,8 +332,8 @@ La centralina, per ogni zona, pubblica sotto `riscaldamento/<Zona>/...`:
 
 | Topic | Direzione | Valori | Note |
 |---|---|---|---|
-| `.../state` | centralina → HA | `ON` / `OFF` | stato reale del relè, retained |
-| `.../set` | HA → centralina | `ON` / `OFF` | override manuale, valido solo in `winter` |
+| `.../state` | centralina → HA + termostato | `ON` / `OFF` | stato reale del relè, retained (il termostato lo mostra con l'icona) |
+| `.../set` | HA → centralina | `ON` / `OFF` | override manuale, valido solo in `winter`; come `heating` va ripetuto entro 15 min, altrimenti la zona si spegne |
 
 Più `riscaldamento/centralina/availability` (`online`/`offline`, LWT) e
 `riscaldamento/centralina/info` (JSON diagnostico).
