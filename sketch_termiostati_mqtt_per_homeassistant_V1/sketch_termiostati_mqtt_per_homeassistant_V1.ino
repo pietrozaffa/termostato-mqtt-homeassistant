@@ -20,18 +20,20 @@
  * v2.2.0 (display)
  * - Numeri grandi con carattere FreeSans grassetto e simbolo dei gradi.
  * - Setpoint sempre visibile in piccolo accanto alla temperatura.
- * - Stato reale del relè letto dalla centralina (riscaldamento/<Zona>/state):
- *   fiamma piena = relè acceso, fiamma che lampeggia = richiesta inviata ma
- *   relè ancora spento, fiamma vuota = relè ancora acceso senza richiesta
- *   (tempo minimo), "!" che lampeggia = centralina offline mentre si chiede
- *   calore.
+ * - Icona sempre visibile, con lo stato reale del relè letto dalla centralina
+ *   (riscaldamento/<Zona>/state): fiamma vuota = relè spento, piena = acceso,
+ *   lampeggia piena/vuota quando richiesta e relè non coincidono ancora,
+ *   triangolo = centralina offline mentre si chiede calore. Estate: fiocco a
+ *   righe sottili a riposo, fiocco in un dischetto pieno col raffrescamento.
+ * - Icone WiFi e frecce MQTT (barrate senza connessione) al posto di cerchio
+ *   e quadrato; avviso di connessione in carattere grande.
  * - Pressione breve dell'encoder: schermata info (IP, nome .local, segnale
  *   WiFi, MQTT, zona, versione) per 8 s; un'altra pressione la chiude.
  * - Spegnimento completo del display dopo N minuti senza interazione
  *   (impostabile dal portale, 0 = mai): il primo tocco dell'encoder lo
  *   riaccende soltanto, senza cambiare nulla.
  * - Con la rete ESP_Config aperta il display alterna le istruzioni e la
- *   temperatura.
+ *   temperatura (etichetta CONFIG).
  *
  * v2.1.0
  * - Portale web sempre raggiungibile dall'IP di casa (http://<IP> o
@@ -257,8 +259,8 @@ const uint8_t ICON_W = 11, ICON_H = 11;
 const uint8_t ICON_FLAME[] PROGMEM = {   // 11x11
   0x08, 0x00, 0x0C, 0x00, 0x1E, 0x00, 0x1F, 0x00, 0x3F, 0x40, 0x3F, 0xC0, 0x7F, 0xC0, 0x7B, 0xC0, 0x71, 0xC0, 0x31, 0x80, 0x1F, 0x00
 };
-const uint8_t ICON_SNOW[] PROGMEM = {   // 11x11, raffrescamento richiesto
-  0x0E, 0x00, 0x64, 0xC0, 0x75, 0xC0, 0x3B, 0x80, 0x0E, 0x00, 0xFF, 0xE0, 0x0E, 0x00, 0x3B, 0x80, 0x75, 0xC0, 0x64, 0xC0, 0x0E, 0x00
+const uint8_t ICON_SNOW_SMALL[] PROGMEM = {   // 7x7, in nero dentro il dischetto
+  0x10, 0x54, 0x38, 0xFE, 0x38, 0x54, 0x10
 };
 const uint8_t ICON_SNOW_EMPTY[] PROGMEM = {   // 11x11, estate a riposo
   0x15, 0x00, 0x0E, 0x00, 0x44, 0x40, 0x24, 0x80, 0x95, 0x20, 0x7F, 0xC0, 0x95, 0x20, 0x24, 0x80, 0x44, 0x40, 0x0E, 0x00, 0x15, 0x00
@@ -552,7 +554,8 @@ void drawTag(const char* t) {
 //            centralina) lampeggia tra piena e vuota. Stato del relè non noto
 //            (niente centralina): segue la richiesta.
 //   centralina offline mentre si chiede calore: triangolo che lampeggia.
-//   estate:  fiocco pieno = raffrescamento richiesto, sottile = a riposo.
+//   estate:  fiocco in un dischetto pieno = raffrescamento richiesto,
+//            fiocco a righe sottili = a riposo.
 void drawHeatIcon() {
   const int x = SCREEN_WIDTH - ICON_W, y = 0;
   if (!st.enabled) {
@@ -562,7 +565,13 @@ void drawHeatIcon() {
   }
   const uint8_t* icon;
   if (!st.winter) {
-    icon = callForHeat ? ICON_SNOW : ICON_SNOW_EMPTY;
+    if (callForHeat) {
+      // raffrescamento richiesto: fiocco "pieno" = dischetto bianco con il fiocco in nero
+      display.fillCircle(x + ICON_W / 2, y + ICON_H / 2, ICON_W / 2, SSD1306_WHITE);
+      display.drawBitmap(x + 2, y + 2, ICON_SNOW_SMALL, 7, 7, SSD1306_BLACK);
+      return;
+    }
+    icon = ICON_SNOW_EMPTY;
   } else {
     bool req = heatingRequest();
     if (req && ctrlOnline == 0) {
@@ -671,11 +680,12 @@ void render() {
   char buf[12];
 
   if (portalActive) {
-    // istruzioni per 5 s, poi 3 s di temperatura (se c'è una lettura valida)
+    // istruzioni per 5 s, poi 3 s di temperatura con l'etichetta CONFIG
+    // (modalità configurazione), se c'è una lettura valida
     bool temp = cfg.zona[0] && !sensorError && !isnan(tempC) && (millis() / 1000) % 8 >= 5;
     if (temp) {
       drawAmbient();
-      drawTag("WEB");
+      drawTag("CONFIG");
     } else {
       drawPortalHelp();
     }
@@ -703,7 +713,7 @@ void render() {
         display.setCursor((SCREEN_WIDTH - ICON_W - 2 - (int)w) / 2 - x1, 24);
         display.print(t);
         display.setFont(nullptr);
-        display.drawBitmap(SCREEN_WIDTH - ICON_W, 10, st.winter ? ICON_FLAME : ICON_SNOW, ICON_W, ICON_H, SSD1306_WHITE);
+        display.drawBitmap(SCREEN_WIDTH - ICON_W, 10, st.winter ? ICON_FLAME : ICON_SNOW_EMPTY, ICON_W, ICON_H, SSD1306_WHITE);
         break;
       }
 

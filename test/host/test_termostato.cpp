@@ -684,7 +684,7 @@ TEST(portale_esp_config_alterna_istruzioni_e_temperatura) {
     RUN_FOR(100);
     render();
     if (display.frame.find("CONFIGURA DA WEB") != std::string::npos) help = true;
-    if (display.frame.find("20.4") != std::string::npos && display.frame.find("WEB") != std::string::npos) temp = true;
+    if (display.frame.find("20.4") != std::string::npos && display.frame.find("CONFIG") != std::string::npos) temp = true;
   }
   CHECK(help);
   CHECK(temp);

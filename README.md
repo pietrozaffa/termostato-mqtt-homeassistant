@@ -259,7 +259,7 @@ riparte dallo stato salvato.
   WiFi, MQTT, zona e versione. Un'altra pressione la chiude.
 - **Pressione lunga (2–8 s)** sul pulsante encoder → alterna inverno/estate.
 - **Pressione 8 s** → apre la rete `ESP_Config`; il display alterna le
-  istruzioni e la temperatura (etichetta `WEB`).
+  istruzioni e la temperatura (etichetta `CONFIG` = modalità configurazione).
 - Il display mostra la temperatura ambiente in grande, il setpoint in piccolo
   a destra (`►21.5`), `OFF` se il termostato è spento e in basso a destra il
   simbolo WiFi e le frecce ⇅ di MQTT (barrati quando la connessione manca). L'icona in alto a
@@ -271,8 +271,8 @@ riparte dallo stato salvato.
   | fiamma piena | riscaldamento acceso |
   | lampeggia piena/vuota | richiesta e relè non coincidono ancora (tempi minimi della centralina) |
   | triangolo che lampeggia | si chiede calore ma la centralina è offline |
-  | fiocco sottile | estate, nessuna richiesta |
-  | fiocco pieno | estate, raffrescamento richiesto |
+  | fiocco a righe sottili | estate, nessuna richiesta |
+  | fiocco in un dischetto pieno | estate, raffrescamento richiesto |
 
   L'icona non sparisce mai: è sempre piena o vuota.
   Senza centralina (o con zone dal nome diverso) la fiamma segue solo la
