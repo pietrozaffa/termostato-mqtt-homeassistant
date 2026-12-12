@@ -532,7 +532,7 @@ TEST(comando_mqtt_restart) {
 // Pixel accesi nel riquadro dell'icona di richiesta (alto a destra).
 static int iconPixels() {
   int n = 0;
-  for (int y = 0; y < 8; y++) for (int x = 119; x < 127; x++) n += display.px(x, y);
+  for (int y = 0; y < ICON_H; y++) for (int x = SCREEN_WIDTH - ICON_W; x < SCREEN_WIDTH; x++) n += display.px(x, y);
   return n;
 }
 // Disegna il frame all'istante "fase" del lampeggio (0 = acceso, 1 = spento).
@@ -667,6 +667,28 @@ TEST(portale_esp_config_alterna_istruzioni_e_temperatura) {
   }
   CHECK(help);
   CHECK(temp);
+}
+
+static int areaPixels(int x0, int y0, int x1, int y1) {
+  int n = 0;
+  for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) n += display.px(x, y);
+  return n;
+}
+
+TEST(icone_wifi_e_mqtt_barrate_quando_manca_la_connessione) {
+  boot();
+  render();
+  int wifiOk = areaPixels(105, 24, 115, 31), mqttOk = areaPixels(119, 24, 127, 31);
+  CHECK(wifiOk > 0 && mqttOk > 0);
+  CHECK(display.px(119, 31) == false);         // frecce senza barra
+  mqtt.isConnected = false;
+  render();
+  CHECK(areaPixels(105, 24, 115, 31) == wifiOk);
+  CHECK(display.px(119, 31));                  // la barra parte dall'angolo in basso a sinistra
+  WiFi.st = WL_DISCONNECTED;
+  render();
+  CHECK(display.px(105, 31));
+  CHECK(areaPixels(SCREEN_WIDTH - ICON_W, 12, SCREEN_WIDTH - 1, 19) > 0);   // setpoint intatto
 }
 
 int main() { return runAll("termostato"); }

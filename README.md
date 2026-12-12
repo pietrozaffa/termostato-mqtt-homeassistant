@@ -261,8 +261,8 @@ riparte dallo stato salvato.
 - **Pressione 8 s** → apre la rete `ESP_Config`; il display alterna le
   istruzioni e la temperatura (etichetta `WEB`).
 - Il display mostra la temperatura ambiente in grande, il setpoint in piccolo
-  a destra (`►21.5`), `OFF` se il termostato è spento e due indicatori in
-  basso a destra (WiFi ● / MQTT ■, pieni = connessi). L'icona in alto a
+  a destra (`►21.5`), `OFF` se il termostato è spento e in basso a destra il
+  simbolo WiFi e le frecce ⇅ di MQTT (barrati quando la connessione manca). L'icona in alto a
   destra segue il **relè vero** della centralina (`riscaldamento/<Zona>/state`):
 
   | Icona | Significato |

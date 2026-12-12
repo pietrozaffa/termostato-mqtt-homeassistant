@@ -250,21 +250,26 @@ bool     panelOn = true;     // false = display spento (oled_off)
 char alert1[22] = "";
 char alert2[22] = "";
 
-const uint8_t ICON_FLAME[8] = {
-  0b00011000, 0b00011100, 0b00111110, 0b00111110,
-  0b00111110, 0b00011100, 0b00001000, 0b00000000
+// Icone disegnate pixel per pixel (1 = acceso, righe da 2 byte per quelle
+// larghe 9-11 px). Generate da uno schema ASCII: vedi il commit della v2.2.0.
+const uint8_t ICON_W = 11, ICON_H = 11;
+const uint8_t ICON_FLAME[] PROGMEM = {   // 11x11
+  0x08, 0x00, 0x0C, 0x00, 0x1E, 0x00, 0x1F, 0x00, 0x3F, 0x40, 0x3F, 0xC0, 0x7F, 0xC0, 0x7B, 0xC0, 0x71, 0xC0, 0x31, 0x80, 0x1F, 0x00
 };
-const uint8_t ICON_SNOW[8] = {
-  0b00101010, 0b00011100, 0b11111111, 0b00111110,
-  0b11111111, 0b00011100, 0b00101010, 0b00000000
+const uint8_t ICON_SNOW[] PROGMEM = {   // 11x11
+  0x15, 0x00, 0x0E, 0x00, 0x44, 0x40, 0x24, 0x80, 0x95, 0x20, 0x7F, 0xC0, 0x95, 0x20, 0x24, 0x80, 0x44, 0x40, 0x0E, 0x00, 0x15, 0x00
 };
-const uint8_t ICON_FLAME_EMPTY[8] = {   // relè ancora acceso senza richiesta
-  0b00011000, 0b00010100, 0b00100010, 0b00100010,
-  0b00100010, 0b00010100, 0b00001000, 0b00000000
+const uint8_t ICON_WARN[] PROGMEM = {   // 11x11
+  0x04, 0x00, 0x0E, 0x00, 0x0A, 0x00, 0x1B, 0x00, 0x1B, 0x00, 0x3B, 0x80, 0x3F, 0x80, 0x7B, 0xC0, 0x7F, 0xC0, 0xFF, 0xE0, 0x00, 0x00
 };
-const uint8_t ICON_WARN[8] = {          // centralina offline
-  0b00011000, 0b00111100, 0b00111100, 0b00111100,
-  0b00011000, 0b00000000, 0b00011000, 0b00011000
+const uint8_t ICON_WIFI[] PROGMEM = {   // 11x8
+  0x3F, 0x80, 0x40, 0x40, 0x9F, 0x20, 0x20, 0x80, 0x0E, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x0E, 0x00
+};
+const uint8_t ICON_LINK[] PROGMEM = {   // 9x8
+  0x20, 0x00, 0x72, 0x00, 0xAA, 0x00, 0x22, 0x00, 0x22, 0x00, 0x2A, 0x80, 0x27, 0x00, 0x02, 0x00
+};
+const uint8_t ICON_FLAME_EMPTY[] PROGMEM = {   // 11x11
+  0x08, 0x00, 0x0C, 0x00, 0x12, 0x00, 0x11, 0x00, 0x21, 0x40, 0x20, 0xC0, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x20, 0x80, 0x1F, 0x00
 };
 
 // ============================================================
@@ -539,32 +544,41 @@ void drawTag(const char* t) {
 
 // Icona della richiesta in alto a destra, con lo stato vero del relè.
 void drawHeatIcon() {
-  const int x = 119, y = 0;
+  const int x = SCREEN_WIDTH - ICON_W, y = 0;
   if (!st.enabled) {
     display.setCursor(110, 0);
     display.print(F("OFF"));
     return;
   }
   if (!st.winter) {
-    if (callForHeat) display.drawBitmap(x, y, ICON_SNOW, 8, 8, SSD1306_WHITE);
+    if (callForHeat) display.drawBitmap(x, y, ICON_SNOW, ICON_W, ICON_H, SSD1306_WHITE);
     return;
   }
   if (heatingRequest()) {
-    if (ctrlOnline == 0)       { if (blinkPhase()) display.drawBitmap(x, y, ICON_WARN, 8, 8, SSD1306_WHITE); }
-    else if (relayState == 0)  { if (blinkPhase()) display.drawBitmap(x, y, ICON_FLAME, 8, 8, SSD1306_WHITE); }
-    else                       display.drawBitmap(x, y, ICON_FLAME, 8, 8, SSD1306_WHITE);  // acceso o non noto
+    if (ctrlOnline == 0)       { if (blinkPhase()) display.drawBitmap(x, y, ICON_WARN, ICON_W, ICON_H, SSD1306_WHITE); }
+    else if (relayState == 0)  { if (blinkPhase()) display.drawBitmap(x, y, ICON_FLAME, ICON_W, ICON_H, SSD1306_WHITE); }
+    else                       display.drawBitmap(x, y, ICON_FLAME, ICON_W, ICON_H, SSD1306_WHITE);  // acceso o non noto
   } else if (relayState == 1) {
-    display.drawBitmap(x, y, ICON_FLAME_EMPTY, 8, 8, SSD1306_WHITE);
+    display.drawBitmap(x, y, ICON_FLAME_EMPTY, ICON_W, ICON_H, SSD1306_WHITE);
   }
 }
 
-// WiFi (cerchio) e MQTT (quadrato) in basso a destra, pieni = connesso.
+// Icona barrata: una linea nera e una bianca accostate, leggibile anche sopra
+// i pixel accesi.
+void strikeIcon(int x, int y, int w, int h) {
+  display.drawLine(x + 1, y + h, x + w, y + 1, SSD1306_BLACK);
+  display.drawLine(x, y + h - 1, x + w - 1, y, SSD1306_WHITE);
+}
+
+// In basso a destra: simbolo WiFi e frecce della comunicazione MQTT,
+// barrati quando la connessione manca.
 void drawLinks() {
-  int bx = 116, by = 29;
-  if (WiFi.status() == WL_CONNECTED) display.fillCircle(bx, by, 2, SSD1306_WHITE);
-  else                               display.drawCircle(bx, by, 2, SSD1306_WHITE);
-  if (mqtt.connected()) display.fillRect(bx + 8, by - 2, 5, 5, SSD1306_WHITE);
-  else                  display.drawRect(bx + 8, by - 2, 5, 5, SSD1306_WHITE);
+  const int y = SCREEN_HEIGHT - 8;
+  const int xw = SCREEN_WIDTH - 9 - 3 - 11, xm = SCREEN_WIDTH - 9;
+  display.drawBitmap(xw, y, ICON_WIFI, 11, 8, SSD1306_WHITE);
+  if (WiFi.status() != WL_CONNECTED) strikeIcon(xw, y, 11, 8);
+  display.drawBitmap(xm, y, ICON_LINK, 9, 8, SSD1306_WHITE);
+  if (!mqtt.connected()) strikeIcon(xm, y, 9, 8);
 }
 
 // Setpoint piccolo a destra, allineato al bordo: "►21.5".
@@ -669,10 +683,10 @@ void render() {
         display.setFont(&FreeSansBold12pt7b);
         int16_t x1, y1; uint16_t w, h;
         display.getTextBounds(t, 0, 0, &x1, &y1, &w, &h);
-        display.setCursor((112 - (int)w) / 2 - x1, 24);
+        display.setCursor((SCREEN_WIDTH - ICON_W - 2 - (int)w) / 2 - x1, 24);
         display.print(t);
         display.setFont(nullptr);
-        display.drawBitmap(119, 12, st.winter ? ICON_FLAME : ICON_SNOW, 8, 8, SSD1306_WHITE);
+        display.drawBitmap(SCREEN_WIDTH - ICON_W, 10, st.winter ? ICON_FLAME : ICON_SNOW, ICON_W, ICON_H, SSD1306_WHITE);
         break;
       }
 
