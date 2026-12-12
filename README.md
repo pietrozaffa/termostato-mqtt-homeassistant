@@ -253,15 +253,34 @@ riparte dallo stato salvato.
 ## Uso quotidiano
 
 ### Termostato da stanza
-- **Ruota l'encoder** → il primo scatto mostra il setpoint, i successivi lo
-  cambiano (0.5 °C a scatto).
+- **Ruota l'encoder** → il primo scatto mostra il setpoint (etichetta `SET`),
+  i successivi lo cambiano (0.5 °C a scatto).
+- **Pressione breve** → schermata info per 8 s: IP, nome `.local`, segnale
+  WiFi, MQTT, zona e versione. Un'altra pressione la chiude.
 - **Pressione lunga (2–8 s)** sul pulsante encoder → alterna inverno/estate.
-- **Pressione 8 s** → apre il portale di configurazione.
-- Il display mostra la temperatura ambiente, con 🔥/❄️ quando c'è richiesta
-  attiva, `OFF` se il termostato è spento, e due indicatori in basso a destra
-  (WiFi ● / MQTT ■, pieni = connessi).
+- **Pressione 8 s** → apre la rete `ESP_Config`; il display alterna le
+  istruzioni e la temperatura (etichetta `WEB`).
+- Il display mostra la temperatura ambiente in grande, il setpoint in piccolo
+  a destra (`►21.5`), `OFF` se il termostato è spento e due indicatori in
+  basso a destra (WiFi ● / MQTT ■, pieni = connessi). L'icona in alto a
+  destra segue il **relè vero** della centralina (`riscaldamento/<Zona>/state`):
+
+  | Icona | Significato |
+  |-------|-------------|
+  | fiamma fissa | riscaldamento acceso |
+  | fiamma che lampeggia | richiesta inviata, la centralina non ha ancora acceso (es. tempo minimo OFF) |
+  | fiamma vuota | richiesta finita, relè ancora acceso per il tempo minimo |
+  | `!` che lampeggia | si chiede calore ma la centralina è offline |
+  | fiocco | estate, raffrescamento richiesto |
+
+  Senza centralina (o con zone dal nome diverso) la fiamma resta fissa come
+  prima.
 - Dopo 1 minuto senza interazioni il display si **attenua**; il numero si
   sposta di qualche pixel ogni 2 minuti (anti burn-in dell'OLED).
+- Facoltativo: **spegnimento completo** dopo N minuti senza toccarlo
+  (portale → Setup → "Spegni il display dopo minuti", 0 = mai, predefinito).
+  Il primo tocco dell'encoder lo riaccende soltanto, senza cambiare nulla;
+  resta acceso con sensore guasto o rete `ESP_Config` aperta.
 
 ### Centralina
 I 4 pulsanti sono **facoltativi**: senza, gli ingressi restano a riposo e
@@ -405,8 +424,10 @@ migrazione da v1, pagine di stato, log, portale di riserva) è coperta da test c
 make -C test/host test
 ```
 
-Compilano i `.ino` veri contro dei finti GPIO/WiFi/MQTT/flash/display
-(`test/host/mocks/`) con un orologio simulato. Ogni push su GitHub esegue i
+Compilano i `.ino` veri contro dei finti GPIO/WiFi/MQTT/flash
+(`test/host/mocks/`) con un orologio simulato. Il display usa la vera
+libreria Adafruit GFX (presa da `~/Documents/Arduino/libraries` o scaricata),
+quindi i test controllano i pixel reali dell'OLED. Ogni push su GitHub esegue i
 test e compila entrambi i firmware per NodeMCU
 (`.github/workflows/firmware.yml`), allegando i `.bin` alla build.
 

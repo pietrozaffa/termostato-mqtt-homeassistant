@@ -40,7 +40,7 @@ TEST(avvio_pubblica_stato_e_lwt) {
   CHECK_EQ_STR(mqtt.retained[topic("setpoint")], "21.0");
   CHECK_EQ_STR(mqtt.retained[topic("mode")], "heat");
   CHECK_EQ_STR(mqtt.retained[topic("season")], "winter");
-  CHECK(mqtt.subs.size() == 4);            // setpoint_cmd, mode_cmd, season_cmd, cmd
+  CHECK(mqtt.subs.size() == 6);            // setpoint_cmd, mode_cmd, season_cmd, cmd + stato relè e centralina
   CHECK_EQ_STR(hostName, "termostato-sala");
 }
 
@@ -271,13 +271,27 @@ TEST(pressione_2s_cambia_stagione) {
   CHECK(wm.portalStarts == 0);
 }
 
-TEST(pressione_breve_non_fa_nulla) {
-  boot();
+static void shortPress() {
   g_pinIn[PIN_ENC_SW] = LOW;
-  RUN_FOR(500);
+  RUN_FOR(300);
   g_pinIn[PIN_ENC_SW] = HIGH;
-  RUN_FOR(200);
+  RUN_FOR(300);
+}
+
+TEST(pressione_breve_mostra_info_senza_cambiare_nulla) {
+  boot();
+  shortPress();
   CHECK(st.winter);
+  CHECK(screen == SCR_INFO);
+  CHECK(display.frame.find("IP 192.168.1.50") != std::string::npos);
+  CHECK(display.frame.find("termostato-sala.local") != std::string::npos);
+  CHECK(display.frame.find("MQTT ok") != std::string::npos);
+  CHECK(display.frame.find("v" FW_VERSION) != std::string::npos);
+  shortPress();                                   // seconda pressione: chiude
+  CHECK(screen == SCR_AMBIENT);
+  shortPress();
+  RUN_FOR(INFO_SHOW_MS + 200);                    // oppure si chiude da sola
+  CHECK(screen == SCR_AMBIENT);
 }
 
 TEST(pressione_8s_apre_portale_senza_cambiare_stagione) {
@@ -512,6 +526,147 @@ TEST(comando_mqtt_restart) {
   RUN_FOR(RESTART_DELAY_MS + 500);
   CHECK(ESP.restarts >= 1);
   CHECK(logHas("Riavvio richiesto via MQTT"));
+}
+
+// ---------------- display ----------------
+// Pixel accesi nel riquadro dell'icona di richiesta (alto a destra).
+static int iconPixels() {
+  int n = 0;
+  for (int y = 0; y < 8; y++) for (int x = 119; x < 127; x++) n += display.px(x, y);
+  return n;
+}
+// Disegna il frame all'istante "fase" del lampeggio (0 = acceso, 1 = spento).
+static int iconAtPhase(int phase) {
+  while ((int)((g_millis / BLINK_MS) % 2) != phase) g_millis++;
+  render();
+  return iconPixels();
+}
+static void callHeat() { setTemp(19.0f); CHECK(heatingRequest()); }
+
+TEST(display_numero_grande_e_setpoint_visibile) {
+  boot();
+  setTemp(20.4f);
+  render();
+  CHECK(display.frame.find("20.4") != std::string::npos);
+  CHECK(display.frame.find("\x10" "21.0") != std::string::npos);   // setpoint piccolo
+  int x0, y0, x1, y1;
+  display.bounds(x0, y0, x1, y1);
+  CHECK(y1 - y0 >= 24);                        // cifre alte (font grande)
+  // il numero grande sta tutto a sinistra della colonna delle icone
+  int right = -1;
+  for (int y = 0; y < 32; y++) for (int x = 0; x < 98; x++) if (display.px(x, y) && x > right) right = x;
+  CHECK(right < 98);
+}
+
+TEST(display_numeri_lunghi_non_escono_dall_area) {
+  boot();
+  for (float t : { -9.5f, 29.9f }) {
+    tempC = t;
+    for (uint32_t k = 0; k < 5; k++) {          // tutte le posizioni anti burn-in
+      g_millis = k * SHIFT_PERIOD_MS + 1;
+      render();
+      int maxX = -1, minX = 999;
+      for (int y = 0; y < 32; y++) for (int x = 0; x < 98; x++)
+        if (display.px(x, y)) { if (x > maxX) maxX = x; if (x < minX) minX = x; }
+      CHECK(minX >= 0);
+      CHECK(maxX <= 97);                         // non tocca la colonna destra
+    }
+  }
+}
+
+TEST(icona_fiamma_segue_il_rele_della_centralina) {
+  boot();
+  callHeat();
+  CHECK(iconAtPhase(0) > 0);                   // stato del relè non noto: fiamma fissa
+  CHECK(iconAtPhase(1) > 0);
+  mqtt.inject("riscaldamento/Sala/state", "OFF");
+  CHECK(iconAtPhase(0) > 0);                   // richiesta inviata, relè spento: lampeggia
+  CHECK(iconAtPhase(1) == 0);
+  mqtt.inject("riscaldamento/Sala/state", "ON");
+  CHECK(iconAtPhase(0) > 0);                   // relè acceso: fissa
+  CHECK(iconAtPhase(1) > 0);
+  int piena = iconAtPhase(0);
+  setTemp(25.0f);                              // richiesta finita, relè ancora acceso
+  CHECK(!heatingRequest());
+  int vuota = iconAtPhase(0);
+  CHECK(vuota > 0 && vuota < piena);           // fiamma vuota
+  mqtt.inject("riscaldamento/Sala/state", "OFF");
+  CHECK(iconAtPhase(0) == 0);
+  CHECK(logHas("Rele in centralina ON"));
+}
+
+TEST(icona_avviso_se_centralina_offline) {
+  boot();
+  callHeat();
+  mqtt.inject("riscaldamento/Sala/state", "ON");
+  int fiamma = iconAtPhase(0);
+  mqtt.inject("riscaldamento/centralina/availability", "offline");
+  int avviso = iconAtPhase(0);
+  CHECK(avviso > 0 && avviso != fiamma);
+  CHECK(iconAtPhase(1) == 0);
+  CHECK(logHas("Centralina OFFLINE"));
+  JSON_DOC(doc, 1024);
+  CHECK(!deserializeJson(doc, wm.server->get("/stato.json").body));
+  CHECK_EQ_STR(doc["centralina"].as<const char*>(), "offline");
+  CHECK_EQ_STR(doc["rele"].as<const char*>(), "ON");
+}
+
+TEST(display_si_spegne_e_il_primo_tocco_lo_riaccende_soltanto) {
+  g_millis = 1000;
+  LittleFS.files["/net.json"] = "{\"server\":\"broker\",\"zona\":\"Sala\",\"oled_off\":\"5\"}";
+  setup(); loop();
+  CHECK(oledOffMin == 5);
+  RUN_FOR(4 * 60000UL);
+  CHECK(display.on);
+  RUN_FOR(60000UL + 500);
+  CHECK(!display.on);
+  // scatto dell'encoder: si riaccende ma il setpoint non cambia
+  encSteps = 2;
+  RUN_FOR(300);
+  CHECK(display.on);
+  CHECK(fabsf(st.setpoint - 21.0f) < 0.01f);
+  CHECK(screen == SCR_AMBIENT);
+  // si rispegne; una pressione lo riaccende senza aprire la schermata info
+  RUN_FOR(5 * 60000UL + 500);
+  CHECK(!display.on);
+  shortPress();
+  CHECK(display.on);
+  CHECK(screen == SCR_AMBIENT);
+  // un avviso di connessione non lo riaccende
+  RUN_FOR(5 * 60000UL + 500);
+  mqtt.disconnect();
+  RUN_FOR(1000);
+  CHECK(!display.on);
+}
+
+TEST(display_mai_spento_di_default) {
+  boot();
+  RUN_FOR(30 * 60000UL);
+  CHECK(display.on);
+  CHECK(display.contrast == CONTRAST_DIM);
+}
+
+TEST(opzione_spegnimento_dal_portale) {
+  boot();
+  pOled->setValueForTest("999");
+  onPortalSave();
+  CHECK(oledOffMin == OLED_OFF_MAX_MIN);
+  CHECK(LittleFS.files["/net.json"].find("\"oled_off\":\"240\"") != std::string::npos);
+}
+
+TEST(portale_esp_config_alterna_istruzioni_e_temperatura) {
+  boot();
+  setTemp(20.4f);
+  startPortal("test");
+  bool help = false, temp = false;
+  for (int i = 0; i < 80; i++) {
+    RUN_FOR(100);
+    render();
+    if (display.frame.find("CONFIGURA DA WEB") != std::string::npos) help = true;
+    if (display.frame.find("20.4") != std::string::npos && display.frame.find("WEB") != std::string::npos) temp = true;
+  }
+  CHECK(help);
+  CHECK(temp);
 }
 
 int main() { return runAll("termostato"); }

@@ -17,6 +17,22 @@
  */
 
 /*
+ * v2.2.0 (display)
+ * - Numeri grandi con carattere FreeSans grassetto e simbolo dei gradi.
+ * - Setpoint sempre visibile in piccolo accanto alla temperatura.
+ * - Stato reale del relè letto dalla centralina (riscaldamento/<Zona>/state):
+ *   fiamma piena = relè acceso, fiamma che lampeggia = richiesta inviata ma
+ *   relè ancora spento, fiamma vuota = relè ancora acceso senza richiesta
+ *   (tempo minimo), "!" che lampeggia = centralina offline mentre si chiede
+ *   calore.
+ * - Pressione breve dell'encoder: schermata info (IP, nome .local, segnale
+ *   WiFi, MQTT, zona, versione) per 8 s; un'altra pressione la chiude.
+ * - Spegnimento completo del display dopo N minuti senza interazione
+ *   (impostabile dal portale, 0 = mai): il primo tocco dell'encoder lo
+ *   riaccende soltanto, senza cambiare nulla.
+ * - Con la rete ESP_Config aperta il display alterna le istruzioni e la
+ *   temperatura.
+ *
  * v2.1.0
  * - Portale web sempre raggiungibile dall'IP di casa (http://<IP> o
  *   http://termostato-<zona>.local): configurazione, aggiornamento .bin,
@@ -58,6 +74,8 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <Fonts/FreeSansBold18pt7b.h>
+#include <Fonts/FreeSansBold12pt7b.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include <FS.h>
@@ -66,7 +84,7 @@
 #include <math.h>
 #include "PiZaffLog.h"
 
-#define FW_VERSION "2.1.0"
+#define FW_VERSION "2.2.0"
 
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   #define JSON_DOC(name, size) JsonDocument name
@@ -77,7 +95,7 @@
 // Tipi usati come parametri di funzione: vanno definiti prima della prima
 // funzione dello sketch, perché l'IDE Arduino inserisce lì i prototipi che
 // genera in automatico (altrimenti: "'Screen' was not declared in this scope").
-enum Screen { SCR_AMBIENT, SCR_SETPOINT, SCR_SEASON, SCR_ALERT };
+enum Screen { SCR_AMBIENT, SCR_SETPOINT, SCR_SEASON, SCR_ALERT, SCR_INFO };
 
 // ===================== PIN =====================
 #define PIN_FLASH    0    // GPIO0 (tasto FLASH): tenuto 5 s = reset di fabbrica
@@ -102,6 +120,9 @@ const uint32_t RESTART_DELAY_MS   = 3000;
 const uint32_t UI_TIMEOUT_MS      = 3000;
 const uint32_t SEASON_SHOW_MS     = 2000;
 const uint32_t ALERT_MS           = 2500;
+const uint32_t INFO_SHOW_MS       = 8000;     // schermata info (pressione breve encoder)
+const uint32_t BLINK_MS           = 500;      // icona lampeggiante: mezzo secondo accesa, mezzo spenta
+const uint16_t OLED_OFF_MAX_MIN   = 240;
 const uint32_t DIM_AFTER_MS       = 60000;    // OLED attenuato dopo 1 min senza interazione
 const uint32_t SHIFT_PERIOD_MS    = 120000;   // micro-spostamento anti burn-in ogni 2 min
 const uint32_t RENDER_PERIOD_MS   = 150;
@@ -137,8 +158,10 @@ struct NetConfig {
   char zona[24];
   char offset[8];
   char otaPass[33];
+  char oledOff[4];   // minuti senza interazione prima di spegnere il display, "0" = mai
 };
-NetConfig cfg = { "", "1883", "", "", "", "-2.5", "" };
+NetConfig cfg = { "", "1883", "", "", "", "-2.5", "", "0" };
+uint16_t oledOffMin = 0;
 float tempOffset = -2.5f;
 
 struct ThermoState {
@@ -160,7 +183,7 @@ WiFiClient   net;
 PubSubClient mqtt(net);
 WiFiManager  wm;
 
-WiFiManagerParameter *pServer, *pPort, *pUser, *pPass, *pZona, *pOffset, *pOta;
+WiFiManagerParameter *pServer, *pPort, *pUser, *pPass, *pZona, *pOffset, *pOta, *pOled;
 
 bool configured     = false;   // WiFi + server MQTT + zona impostati
 bool portalActive   = false;   // portale con rete ESP_Config (AP) aperto
@@ -179,7 +202,12 @@ char resetReason[32];
 
 char tTemp[64], tSetpoint[64], tSetpointCmd[64], tHeating[64], tAction[64],
      tMode[64], tModeCmd[64], tSeason[64], tSeasonCmd[64], tAvail[64],
-     tSensor[64], tInfo[64], tCmd[64];
+     tSensor[64], tInfo[64], tCmd[64], tRelay[64];
+const char* T_CTRL_AVAIL = "riscaldamento/centralina/availability";
+
+// Stato letto dalla centralina: -1 = non noto (ancora nessun messaggio)
+int8_t relayState = -1;   // riscaldamento/<Zona>/state: 1 = relè acceso
+int8_t ctrlOnline = -1;   // centralina: 1 = online, 0 = offline
 
 // ===================== SENSORE =====================
 OneWire oneWire(PIN_ONEWIRE);
@@ -218,6 +246,7 @@ uint32_t screenSince = 0;
 uint32_t lastActivity = 0;
 uint32_t lastRender = 0;
 uint8_t  contrastCur = 0;
+bool     panelOn = true;     // false = display spento (oled_off)
 char alert1[22] = "";
 char alert2[22] = "";
 
@@ -228,6 +257,14 @@ const uint8_t ICON_FLAME[8] = {
 const uint8_t ICON_SNOW[8] = {
   0b00101010, 0b00011100, 0b11111111, 0b00111110,
   0b11111111, 0b00011100, 0b00101010, 0b00000000
+};
+const uint8_t ICON_FLAME_EMPTY[8] = {   // relè ancora acceso senza richiesta
+  0b00011000, 0b00010100, 0b00100010, 0b00100010,
+  0b00100010, 0b00010100, 0b00001000, 0b00000000
+};
+const uint8_t ICON_WARN[8] = {          // centralina offline
+  0b00011000, 0b00111100, 0b00111100, 0b00111100,
+  0b00011000, 0b00000000, 0b00011000, 0b00011000
 };
 
 // ============================================================
@@ -264,6 +301,14 @@ void applyOffset() {
   dtostrf(tempOffset, 0, 2, cfg.offset);
 }
 
+void applyOledOff() {
+  long v = atol(cfg.oledOff);
+  if (v < 0) v = 0;
+  if (v > OLED_OFF_MAX_MIN) v = OLED_OFF_MAX_MIN;
+  oledOffMin = (uint16_t)v;
+  snprintf(cfg.oledOff, sizeof(cfg.oledOff), "%u", (unsigned)oledOffMin);
+}
+
 void buildNames() {
   snprintf(apName, sizeof(apName), "ESP_Config-%04X", (unsigned)(ESP.getChipId() & 0xFFFF));
   char z[24];
@@ -295,6 +340,7 @@ void buildTopics() {
   mkTopic(tSensor,      sizeof(tSensor),      "sensor");
   mkTopic(tInfo,        sizeof(tInfo),        "info");
   mkTopic(tCmd,         sizeof(tCmd),         "cmd");
+  snprintf(tRelay, sizeof(tRelay), "riscaldamento/%s/state", cfg.zona);
 }
 
 // ============================================================
@@ -334,6 +380,7 @@ bool saveNetConfig() {
   doc["zona"]     = cfg.zona;
   doc["offset"]   = cfg.offset;
   doc["ota_pass"] = cfg.otaPass;
+  doc["oled_off"] = cfg.oledOff;
   return writeJsonAtomic(NET_FILE, doc);
 }
 
@@ -347,6 +394,7 @@ void loadNetConfig() {
   strlcpy(cfg.zona,    doc["zona"]     | "",     sizeof(cfg.zona));
   strlcpy(cfg.offset,  doc["offset"]   | "0.0",  sizeof(cfg.offset));
   strlcpy(cfg.otaPass, doc["ota_pass"] | "",     sizeof(cfg.otaPass));
+  strlcpy(cfg.oledOff, doc["oled_off"] | "0",    sizeof(cfg.oledOff));
 }
 
 bool saveState() {
@@ -456,28 +504,62 @@ void showAlert(const char* a, const char* b) {
   showScreen(SCR_ALERT);
 }
 
-void drawBig(const char* txt, int dx, int dy) {
-  display.setTextSize(3);
+// Area del numero grande: a sinistra, la colonna di destra (x >= 98) è per
+// icone e setpoint.
+const int BIG_AREA_W   = 96;
+const int BIG_BASELINE = 27;     // cifre alte 25 px: occupano le righe 3..27
+
+bool heatingRequest();
+
+bool blinkPhase() { return (millis() / BLINK_MS) % 2 == 0; }
+
+// Numero grande con il simbolo dei gradi, centrato nell'area di sinistra.
+void drawBigTemp(const char* txt, int dx, int dy) {
+  display.setFont(&FreeSansBold18pt7b);
   int16_t x1, y1; uint16_t w, h;
   display.getTextBounds(txt, 0, 0, &x1, &y1, &w, &h);
-  int x = (SCREEN_WIDTH - (int)w) / 2 + dx;
-  int y = (SCREEN_HEIGHT - (int)h) / 2 - 4 + dy;
-  if (x < 0) x = 0;
-  if (y < 0) y = 0;
-  display.setCursor(x, y);
+  int total = (int)w + 8;                      // + spazio e cerchietto dei gradi
+  int x = (BIG_AREA_W - total) / 2 - x1 + dx;
+  if (x < -x1) x = -x1;
+  display.setCursor(x, BIG_BASELINE + dy);
   display.print(txt);
-  display.setTextSize(1);
+  display.setFont(nullptr);
+  display.drawCircle(x + x1 + (int)w + 5, BIG_BASELINE - 21 + dy, 2, SSD1306_WHITE);
 }
 
-void drawStatus() {
-  // stato richiesta (alto a destra)
+// Etichetta in negativo in alto a destra (SET, WEB).
+void drawTag(const char* t) {
+  int w = (int)strlen(t) * 6 + 3;
+  display.fillRect(SCREEN_WIDTH - w, 0, w, 9, SSD1306_WHITE);
+  display.setTextColor(SSD1306_BLACK);
+  display.setCursor(SCREEN_WIDTH - w + 2, 1);
+  display.print(t);
+  display.setTextColor(SSD1306_WHITE);
+}
+
+// Icona della richiesta in alto a destra, con lo stato vero del relè.
+void drawHeatIcon() {
+  const int x = 119, y = 0;
   if (!st.enabled) {
     display.setCursor(110, 0);
     display.print(F("OFF"));
-  } else if (callForHeat) {
-    display.drawBitmap(118, 2, st.winter ? ICON_FLAME : ICON_SNOW, 8, 8, SSD1306_WHITE);
+    return;
   }
-  // WiFi (cerchio) e MQTT (quadrato), pieni = connesso
+  if (!st.winter) {
+    if (callForHeat) display.drawBitmap(x, y, ICON_SNOW, 8, 8, SSD1306_WHITE);
+    return;
+  }
+  if (heatingRequest()) {
+    if (ctrlOnline == 0)       { if (blinkPhase()) display.drawBitmap(x, y, ICON_WARN, 8, 8, SSD1306_WHITE); }
+    else if (relayState == 0)  { if (blinkPhase()) display.drawBitmap(x, y, ICON_FLAME, 8, 8, SSD1306_WHITE); }
+    else                       display.drawBitmap(x, y, ICON_FLAME, 8, 8, SSD1306_WHITE);  // acceso o non noto
+  } else if (relayState == 1) {
+    display.drawBitmap(x, y, ICON_FLAME_EMPTY, 8, 8, SSD1306_WHITE);
+  }
+}
+
+// WiFi (cerchio) e MQTT (quadrato) in basso a destra, pieni = connesso.
+void drawLinks() {
   int bx = 116, by = 29;
   if (WiFi.status() == WL_CONNECTED) display.fillCircle(bx, by, 2, SSD1306_WHITE);
   else                               display.drawCircle(bx, by, 2, SSD1306_WHITE);
@@ -485,24 +567,90 @@ void drawStatus() {
   else                  display.drawRect(bx + 8, by - 2, 5, 5, SSD1306_WHITE);
 }
 
+// Setpoint piccolo a destra, allineato al bordo: "►21.5".
+void drawSmallSetpoint() {
+  char b[10];
+  b[0] = 0x10;                                   // triangolino del font di sistema
+  dtostrf(st.setpoint, 0, 1, b + 1);
+  display.setCursor(SCREEN_WIDTH - (int)strlen(b) * 6 + 1, 12);
+  display.print(b);
+}
+
+void drawAmbient() {
+  if (sensorError) {
+    display.setCursor(0, 8);
+    display.print(F("Sensore"));
+    display.setCursor(0, 20);
+    display.print(F("non rilevato"));
+  } else {
+    // micro-spostamento anti burn-in del numero grande
+    static const int8_t SX[5] = { 0, 2, -2, 1, -1 };
+    static const int8_t SY[5] = { 0, 1,  2, 1,  0 };
+    uint8_t k = (millis() / SHIFT_PERIOD_MS) % 5;
+    char buf[12];
+    if (isnan(tempC)) strcpy(buf, "--.-");
+    else              dtostrf(tempC, 0, 1, buf);
+    drawBigTemp(buf, SX[k], SY[k]);
+  }
+  drawSmallSetpoint();
+  drawHeatIcon();
+  drawLinks();
+}
+
+// Riga di testo piccolo tagliata alla larghezza del display (21 caratteri).
+void infoLine(uint8_t row, const char* txt) {
+  char b[22];
+  strlcpy(b, txt, sizeof(b));
+  display.setCursor(0, row * 8);
+  display.print(b);
+}
+
+void drawInfo() {
+  char b[48];
+  bool w = WiFi.status() == WL_CONNECTED;
+  if (w) snprintf(b, sizeof(b), "IP %s", WiFi.localIP().toString().c_str());
+  else   strlcpy(b, "WiFi non connesso", sizeof(b));
+  infoLine(0, b);
+  snprintf(b, sizeof(b), "%s.local", hostName);
+  infoLine(1, b);
+  if (w) snprintf(b, sizeof(b), "WiFi %ddBm MQTT %s", WiFi.RSSI(), mqtt.connected() ? "ok" : "no");
+  else   snprintf(b, sizeof(b), "MQTT %s", mqtt.connected() ? "ok" : "no");
+  infoLine(2, b);
+  snprintf(b, sizeof(b), "%s  v%s", cfg.zona, FW_VERSION);
+  infoLine(3, b);
+}
+
+void drawPortalHelp() {
+  display.setCursor(0, 0);
+  display.print(F("CONFIGURA DA WEB"));
+  display.setCursor(0, 8);
+  display.print(F("WiFi: "));
+  display.print(apName);
+  display.setCursor(0, 16);
+  display.print(F("Pass: "));
+  display.print(AP_PASS);
+  display.setCursor(0, 24);
+  if (!cfg.zona[0]) display.print(F("Manca la zona!"));
+  else              display.print(F("Apri 192.168.4.1"));
+}
+
 void render() {
   display.clearDisplay();
+  display.setTextWrap(false);
+  display.setFont(nullptr);
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
   char buf[12];
 
   if (portalActive) {
-    display.setCursor(0, 0);
-    display.print(F("CONFIGURA DA WEB"));
-    display.setCursor(0, 8);
-    display.print(F("WiFi: "));
-    display.print(apName);
-    display.setCursor(0, 16);
-    display.print(F("Pass: "));
-    display.print(AP_PASS);
-    display.setCursor(0, 24);
-    if (!cfg.zona[0]) display.print(F("Manca la zona!"));
-    else              display.print(F("Apri 192.168.4.1"));
+    // istruzioni per 5 s, poi 3 s di temperatura (se c'è una lettura valida)
+    bool temp = cfg.zona[0] && !sensorError && !isnan(tempC) && (millis() / 1000) % 8 >= 5;
+    if (temp) {
+      drawAmbient();
+      drawTag("WEB");
+    } else {
+      drawPortalHelp();
+    }
   } else {
     switch (screen) {
       case SCR_ALERT:
@@ -512,49 +660,54 @@ void render() {
         display.print(alert2);
         break;
 
-      case SCR_SEASON:
-        display.setTextSize(2);
-        display.setCursor(10, 10);
-        display.print(st.winter ? F("INVERNO") : F("ESTATE"));
-        display.drawBitmap(100, 0, st.winter ? ICON_FLAME : ICON_SNOW, 8, 8, SSD1306_WHITE);
-        display.setTextSize(1);
+      case SCR_INFO:
+        drawInfo();
         break;
+
+      case SCR_SEASON: {
+        const char* t = st.winter ? "INVERNO" : "ESTATE";
+        display.setFont(&FreeSansBold12pt7b);
+        int16_t x1, y1; uint16_t w, h;
+        display.getTextBounds(t, 0, 0, &x1, &y1, &w, &h);
+        display.setCursor((112 - (int)w) / 2 - x1, 24);
+        display.print(t);
+        display.setFont(nullptr);
+        display.drawBitmap(119, 12, st.winter ? ICON_FLAME : ICON_SNOW, 8, 8, SSD1306_WHITE);
+        break;
+      }
 
       case SCR_SETPOINT:
         dtostrf(st.setpoint, 0, 1, buf);
-        drawBig(buf, 0, 0);
-        display.drawLine(0, 0, SCREEN_WIDTH - 1, 0, SSD1306_WHITE);
-        display.setCursor(0, 12);
-        display.print(F("SET"));
-        drawStatus();
+        drawBigTemp(buf, 0, 0);
+        drawTag("SET");
+        drawLinks();
         break;
 
       case SCR_AMBIENT:
       default:
-        if (sensorError) {
-          display.setCursor(0, 8);
-          display.print(F("Sensore"));
-          display.setCursor(0, 20);
-          display.print(F("non rilevato"));
-          drawStatus();
-        } else {
-          static const int8_t SX[5] = { 0, 2, -2, 1, -1 };
-          static const int8_t SY[5] = { 0, 1,  2, 1,  0 };
-          uint8_t k = (millis() / SHIFT_PERIOD_MS) % 5;
-          if (isnan(tempC)) strcpy(buf, "--.-");
-          else              dtostrf(tempC, 0, 1, buf);
-          drawBig(buf, SX[k], SY[k]);
-          drawStatus();
-        }
+        drawAmbient();
         break;
     }
   }
   display.display();
 }
 
+// Accende/spegne il pannello. Prima di riaccenderlo ridisegna, così non
+// compare per un istante il frame vecchio.
+void setPanel(bool on) {
+  if (on == panelOn) return;
+  if (on) render();
+  display.ssd1306_command(on ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF);
+  panelOn = on;
+}
+
 void updateContrast() {
-  bool bright = portalActive || screen != SCR_AMBIENT || sensorError ||
-                (millis() - lastActivity < DIM_AFTER_MS);
+  uint32_t idle = millis() - lastActivity;
+  bool bright = portalActive || screen != SCR_AMBIENT || sensorError || idle < DIM_AFTER_MS;
+  // Spento solo a riposo: mai con portale, sensore guasto o una schermata
+  // aperta dall'utente (gli avvisi di connessione non lo riaccendono).
+  bool busy = portalActive || sensorError || (screen != SCR_AMBIENT && screen != SCR_ALERT);
+  setPanel(!(oledOffMin && !busy && idle >= (uint32_t)oledOffMin * 60000UL));
   setContrast(bright ? CONTRAST_ON : CONTRAST_DIM);
 }
 
@@ -700,6 +853,7 @@ void handleEncoder() {
   interrupts();
   if (!d) return;
 
+  if (!panelOn) { userActivity(); return; }   // display spento: lo scatto lo riaccende soltanto
   userActivity();
   if (screen != SCR_SETPOINT) {
     // primo scatto: mostra il setpoint senza cambiarlo
@@ -710,7 +864,7 @@ void handleEncoder() {
 }
 
 void handleButton() {
-  static bool stable = HIGH, lastRaw = HIGH, portalFired = false;
+  static bool stable = HIGH, lastRaw = HIGH, portalFired = false, wakePress = false;
   static uint32_t tRaw = 0, tPress = 0;
   uint32_t now = millis();
   bool raw = digitalRead(PIN_ENC_SW);
@@ -718,17 +872,22 @@ void handleButton() {
   if (raw != lastRaw) { lastRaw = raw; tRaw = now; }
   if (now - tRaw >= BTN_DEBOUNCE_MS && raw != stable) {
     stable = raw;
-    userActivity();
     if (stable == LOW) {
       tPress = now;
       portalFired = false;
-    } else if (!portalFired && now - tPress >= SEASON_PRESS_MS) {
-      st.winter  = !st.winter;
-      st.enabled = true;
-      logEvent("Stagione %s da pulsante", st.winter ? "inverno" : "estate");
-      stateChanged();
-      showScreen(SCR_SEASON);
+      wakePress = !panelOn;      // display spento: questa pressione lo riaccende soltanto
+    } else if (!portalFired && !wakePress) {
+      if (now - tPress >= SEASON_PRESS_MS) {
+        st.winter  = !st.winter;
+        st.enabled = true;
+        logEvent("Stagione %s da pulsante", st.winter ? "inverno" : "estate");
+        stateChanged();
+        showScreen(SCR_SEASON);
+      } else {
+        showScreen(screen == SCR_INFO ? SCR_AMBIENT : SCR_INFO);   // pressione breve
+      }
     }
+    userActivity();
   }
   if (stable == LOW && !portalFired && now - tPress >= PORTAL_PRESS_MS) {
     portalFired = true;
@@ -764,6 +923,18 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   const char* suffix = strrchr(topic, '/');
   suffix = suffix ? suffix + 1 : topic;
 
+  if (strcmp(topic, tRelay) == 0) {
+    int8_t v = strcmp(m, "on") == 0 ? 1 : (strcmp(m, "off") == 0 ? 0 : relayState);
+    if (v != relayState && v >= 0) logEvent("Rele in centralina %s", v ? "ON" : "OFF");
+    relayState = v;
+    return;
+  }
+  if (strcmp(topic, T_CTRL_AVAIL) == 0) {
+    int8_t v = strcmp(m, "online") == 0 ? 1 : (strcmp(m, "offline") == 0 ? 0 : ctrlOnline);
+    if (v != ctrlOnline && v >= 0) logEvent("Centralina %s", v ? "online" : "OFFLINE");
+    ctrlOnline = v;
+    return;
+  }
   if (strcmp(topic, tSetpointCmd) == 0) {
     float v;
     if (parseFloatStrict(m, v)) {
@@ -830,6 +1001,8 @@ void ensureMqtt() {
   mqtt.subscribe(tModeCmd);
   mqtt.subscribe(tSeasonCmd);
   mqtt.subscribe(tCmd);
+  mqtt.subscribe(tRelay);          // stato vero del relè, per l'icona sul display
+  mqtt.subscribe(T_CTRL_AVAIL);
   mqtt.publish(tAvail, "online", true);
   publishInfo();
   publishAll();
@@ -846,6 +1019,8 @@ void onPortalSave() {
   strlcpy(cfg.zona,    pZona->getValue(),   sizeof(cfg.zona));
   strlcpy(cfg.offset,  pOffset->getValue(), sizeof(cfg.offset));
   strlcpy(cfg.otaPass, pOta->getValue(),    sizeof(cfg.otaPass));
+  strlcpy(cfg.oledOff, pOled->getValue(),   sizeof(cfg.oledOff));
+  applyOledOff();
   if (!cfg.port[0]) strlcpy(cfg.port, "1883", sizeof(cfg.port));
   sanitizeZone(cfg.zona);
   applyOffset();
@@ -909,6 +1084,7 @@ e('ic').textContent=s.action=='heating'?'🔥':(s.action=='cooling'?'❄️':'')
 var t=e('tb');t.textContent='';
 t.appendChild(row('Richiesta',s.action=='heating'?'calore ON':(s.action=='cooling'?'raffrescamento ON':(s.action=='off'?'spento':'nessuna')),s.action=='idle'||s.action=='off'?'':'on'));
 t.appendChild(row('Comando alla centralina',s.heating));
+t.appendChild(row('Rel\u00e8 in centralina',s.centralina=='offline'?'centralina OFFLINE':(s.rele==null?'non noto':s.rele),s.centralina=='offline'?'ko':(s.rele=='ON'?'on':'')));
 t.appendChild(row('Stagione',s.season=='winter'?'inverno':'estate'));
 t.appendChild(row('Sensore',s.sensor=='ok'?'OK':'GUASTO',s.sensor=='ok'?'ok':'ko'));
 t.appendChild(row('Lettura grezza',s.raw==null?'--':s.raw.toFixed(2)+' °C (correzione '+s.offset+')'));
@@ -962,6 +1138,9 @@ void buildStatusJson(char* buf, size_t n) {
   j.key("action").str(actionStr());
   j.key("heating").str(heatingRequest() ? "ON" : "OFF");
   j.key("sensor").str(sensorError ? "error" : "ok");
+  if (relayState < 0) j.key("rele").null(); else j.key("rele").str(relayState ? "ON" : "OFF");
+  if (ctrlOnline < 0) j.key("centralina").null(); else j.key("centralina").str(ctrlOnline ? "online" : "offline");
+  j.key("display_off_min").integer((long)oledOffMin);
   j.key("portal").boolean(portalActive);
   j.key("ota").boolean(otaStarted);
   j.key("log_totale").integer((long)pzLogTotal);
@@ -1017,6 +1196,7 @@ void setupPortal() {
   pZona   = new WiFiManagerParameter("zona",   "Zona (es. Sala, Bagno, CameraGrande)", cfg.zona, sizeof(cfg.zona) - 1);
   pOffset = new WiFiManagerParameter("offset", "Correzione sensore &deg;C (es. -2.5)", cfg.offset, sizeof(cfg.offset) - 1);
   pOta    = new WiFiManagerParameter("ota",    "Password OTA (vuota = OTA da IDE disattivato)", cfg.otaPass, sizeof(cfg.otaPass) - 1, "type='password'");
+  pOled   = new WiFiManagerParameter("oled_off", "Spegni il display dopo minuti senza toccarlo (0 = mai)", cfg.oledOff, sizeof(cfg.oledOff) - 1, "type='number' min='0' max='240'");
 
   wm.addParameter(&hMqtt);
   wm.addParameter(pServer);
@@ -1026,6 +1206,7 @@ void setupPortal() {
   wm.addParameter(&hDev);
   wm.addParameter(pZona);
   wm.addParameter(pOffset);
+  wm.addParameter(pOled);
   wm.addParameter(&hOta);
   wm.addParameter(pOta);
 
@@ -1194,6 +1375,7 @@ void setup() {
   stSaved = st;
   sanitizeZone(cfg.zona);
   applyOffset();
+  applyOledOff();
   buildNames();
   buildTopics();
 
@@ -1272,10 +1454,11 @@ void loop() {
   if (screen == SCR_SETPOINT && now - lastActivity >= UI_TIMEOUT_MS)  showScreen(SCR_AMBIENT);
   if (screen == SCR_SEASON   && now - screenSince  >= SEASON_SHOW_MS) showScreen(SCR_AMBIENT);
   if (screen == SCR_ALERT    && now - screenSince  >= ALERT_MS)       showScreen(SCR_AMBIENT);
+  if (screen == SCR_INFO     && now - screenSince  >= INFO_SHOW_MS)   showScreen(SCR_AMBIENT);
 
   if (!otaRunning) {
     updateContrast();
-    if (now - lastRender >= RENDER_PERIOD_MS) { lastRender = now; render(); }
+    if (panelOn && now - lastRender >= RENDER_PERIOD_MS) { lastRender = now; render(); }
   }
 
   delay(2);
