@@ -17,7 +17,8 @@ jobs:
     strategy:
       matrix:
         sketch:
-          - centralina_termostati_4rele
+          - centralina_riscaldamento
+          - centralina_raffrescamento
           - sketch_termiostati_mqtt_per_homeassistant_V1
     steps:
       - uses: actions/checkout@v4

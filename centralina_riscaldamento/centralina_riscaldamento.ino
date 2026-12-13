@@ -17,7 +17,14 @@
  */
 
 /*
-  ESP8266 NodeMCU - Centralina 4 relè, v2.1.0
+  ESP8266 NodeMCU - Centralina 4 relè, v2.2.0
+
+  Novità 2.2.0
+  - Antibloccaggio valvole: una zona ferma (valvola chiusa) da N giorni viene
+    aperta per 5 minuti, verso mezzogiorno (12-14, se l'ora è nota), una zona
+    alla volta. Serve soprattutto d'estate, quando le testine non si muovono
+    mai. Giorni dal portale (Impostazioni), 7 di serie, 0 = disattivato.
+    Una richiesta vera durante la prova la interrompe e prende il controllo.
 
   Novità 2.1.0
   - Portale web sempre raggiungibile dall'IP di casa (http://<IP> o
@@ -60,7 +67,7 @@
 #include <ArduinoJson.h>
 #include "PiZaffLog.h"
 
-#define FW_VERSION "2.1.0"
+#define FW_VERSION "2.2.0"
 
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   #define JSON_DOC(name, size) JsonDocument name
@@ -93,6 +100,10 @@ const uint32_t LONG_MS          = 2000;
 const uint32_t COMBO_PORTAL_MS  = 3000;
 const uint32_t COMBO_RESET_MS   = 15000;
 const uint16_t PORTAL_TIMEOUT_S = 300;
+const uint32_t EXERCISE_MS      = 300000;   // antibloccaggio: valvola aperta 5 min
+const uint32_t DAY_MS           = 86400000UL;
+const uint8_t  EXERCISE_MAX_DAYS = 30;
+const int8_t   EXERCISE_HOUR_FROM = 12, EXERCISE_HOUR_TO = 14;   // [12, 14)
 
 const char* AP_PASS = "pizaff123";
 const char* TOPIC_BASE  = "riscaldamento";
@@ -111,9 +122,11 @@ struct NetConfig {
   char pass[64];
   char otaPass[33];
   char zone[4][24];
+  char antiblocco[3];   // giorni di fermo prima dell'antibloccaggio, "0" = mai
 };
 NetConfig cfg = { "", "1883", "", "", "",
-                  { "Bagno", "CameraPiccola", "Sala", "CameraGrande" } };
+                  { "Bagno", "CameraPiccola", "Sala", "CameraGrande" }, "7" };
+uint8_t exerciseDays = 7;
 
 bool fsOk = false;
 const char* NET_FILE = "/net.json";
@@ -121,7 +134,7 @@ const char* NET_FILE = "/net.json";
 WiFiClient   net;
 PubSubClient mqtt(net);
 WiFiManager  wm;
-WiFiManagerParameter *pServer, *pPort, *pUser, *pPass, *pOta, *pZone[4];
+WiFiManagerParameter *pServer, *pPort, *pUser, *pPass, *pOta, *pZone[4], *pAnti;
 
 bool configured     = false;
 bool portalActive   = false;   // rete ESP_Config (AP) aperta
@@ -157,6 +170,8 @@ char topicSeason[4][64], topicHeating[4][64], topicThAvail[4][64],
      topicSet[4][64], topicState[4][64];
 
 uint32_t lastOnAt = 0;            // ultimo relè acceso (sfasamento)
+int8_t   exercising = -1;         // zona in antibloccaggio (-1 = nessuna)
+uint32_t exerciseStart = 0;
 bool suppressRelease[4] = { false, false, false, false };
 
 // ---------------- UTILITÀ ----------------
@@ -185,6 +200,26 @@ void buildTopics() {
   }
 }
 
+void applyAntiblocco() {
+  long v = atol(cfg.antiblocco);
+  if (v < 0) v = 0;
+  if (v > EXERCISE_MAX_DAYS) v = EXERCISE_MAX_DAYS;
+  exerciseDays = (uint8_t)v;
+  snprintf(cfg.antiblocco, sizeof(cfg.antiblocco), "%u", (unsigned)exerciseDays);
+}
+
+// Ora locale 0-23, -1 se l'orologio non è ancora sincronizzato.
+#ifndef PZ_LOCAL_HOUR
+int localHour() {
+  time_t t = pzNow();
+  if (!t) return -1;
+  struct tm tmv;
+  localtime_r(&t, &tmv);
+  return tmv.tm_hour;
+}
+#define PZ_LOCAL_HOUR() localHour()
+#endif
+
 // ---------------- FILESYSTEM ----------------
 bool writeJsonAtomic(const char* path, JsonDocument& doc) {
   if (!fsOk) return false;
@@ -207,6 +242,7 @@ bool saveNetConfig() {
   doc["user"]     = cfg.user;
   doc["pass"]     = cfg.pass;
   doc["ota_pass"] = cfg.otaPass;
+  doc["antiblocco"] = cfg.antiblocco;
   for (uint8_t i = 0; i < 4; i++) {
     char key[4] = { 'z', (char)('1' + i), '\0', '\0' };
     doc[key] = cfg.zone[i];
@@ -227,6 +263,7 @@ void loadNetConfig() {
   strlcpy(cfg.user,    doc["user"]     | "",     sizeof(cfg.user));
   strlcpy(cfg.pass,    doc["pass"]     | "",     sizeof(cfg.pass));
   strlcpy(cfg.otaPass, doc["ota_pass"] | "",     sizeof(cfg.otaPass));
+  strlcpy(cfg.antiblocco, doc["antiblocco"] | "7", sizeof(cfg.antiblocco));
   for (uint8_t i = 0; i < 4; i++) {
     char key[4] = { 'z', (char)('1' + i), '\0', '\0' };
     strlcpy(cfg.zone[i], doc[key] | DEFAULT_ZONES[i], sizeof(cfg.zone[i]));
@@ -313,9 +350,41 @@ void applyLogic() {
     if (Z[i].commanded && canTurnOn(i) && millis() - lastOnAt >= STAGGER_MS) {
       setRelay(i, true, "richiesta");
     }
-    if (!Z[i].commanded && canTurnOff(i)) {
+    if (!Z[i].commanded && canTurnOff(i) && i != exercising) {
       setRelay(i, false, Z[i].offReason);
     }
+  }
+}
+
+// Antibloccaggio: apre per 5 min una valvola rimasta chiusa da exerciseDays
+// giorni (contati dall'ultimo movimento o dall'avvio). Una zona alla volta,
+// tra le 12 e le 14 se l'ora è nota (altrimenti appena scade il tempo).
+void handleExercise() {
+  if (otaRunning) return;
+  if (exercising >= 0) {
+    uint8_t i = (uint8_t)exercising;
+    if (!Z[i].relayOn) {                       // spenta da altro (estate, tutto OFF...)
+      exercising = -1;
+    } else if (Z[i].commanded) {               // richiesta vera: comanda lei
+      logEvent("%s: antibloccaggio interrotto da una richiesta", cfg.zone[i]);
+      exercising = -1;
+    } else if (millis() - exerciseStart >= EXERCISE_MS) {
+      exercising = -1;
+      setRelay(i, false, "fine antibloccaggio");
+    }
+    return;
+  }
+  if (!exerciseDays) return;
+  int h = PZ_LOCAL_HOUR();
+  if (h >= 0 && (h < EXERCISE_HOUR_FROM || h >= EXERCISE_HOUR_TO)) return;
+  if (millis() - lastOnAt < STAGGER_MS) return;
+  uint32_t idle = (uint32_t)exerciseDays * DAY_MS;
+  for (uint8_t i = 0; i < 4; i++) {
+    if (Z[i].commanded || Z[i].relayOn || millis() - Z[i].lastChange < idle) continue;
+    exercising = (int8_t)i;
+    exerciseStart = millis();
+    setRelay(i, true, "antibloccaggio");
+    return;
   }
 }
 
@@ -401,7 +470,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int len) {
         Z[i].allowFromThermo = false;
         Z[i].commanded = false;
         Z[i].offReason = "estate";
-        if (Z[i].relayOn) setRelay(i, false, "estate");   // estate: spegni subito
+        if (Z[i].relayOn && i != exercising) setRelay(i, false, "estate");   // estate: spegni subito
       }
       return;
     }
@@ -493,6 +562,8 @@ void onPortalSave() {
     strlcpy(cfg.zone[i], pZone[i]->getValue(), sizeof(cfg.zone[i]));
     sanitizeZone(cfg.zone[i], i);
   }
+  strlcpy(cfg.antiblocco, pAnti->getValue(), sizeof(cfg.antiblocco));
+  applyAntiblocco();
   bool ok = saveNetConfig();
   logEvent("%s dal portale: riavvio", ok ? "Configurazione salvata" : "ERRORE salvataggio configurazione");
   restartPending = true;
@@ -543,7 +614,7 @@ function st(){fetch('/stato.json',{cache:'no-store'}).then(function(r){return r.
 var z=e('zn');z.textContent='';var h=document.createElement('tr');['Zona','Relè','Richiesta','Termostato'].forEach(function(t){td(h,t,'',1)});z.appendChild(h);
 s.zone.forEach(function(q){var r=document.createElement('tr');td(r,q.nome);var n=document.createElement('div');n.className='sub';n.style.fontSize='.75em';n.textContent='comando '+ag(q.ultimo_cmd_s);r.lastChild.appendChild(n);
 td(r,q.rele?'ON':'OFF',q.rele?'on':'');
-td(r,q.stagione=='summer'?'estate':(q.richiesto?'ON':'OFF')+(q.attesa_s?' (tra '+q.attesa_s+' s)':''));
+td(r,q.antibloccaggio?'antibloccaggio':q.stagione=='summer'?'estate':(q.richiesto?'ON':'OFF')+(q.attesa_s?' (tra '+q.attesa_s+' s)':''));
 td(r,q.termostato=='online'?'online':(q.termostato=='offline'?'OFFLINE':'?'),q.termostato=='online'?'ok':(q.termostato=='offline'?'ko':''));
 z.appendChild(r)});
 var t=e('tb');t.textContent='';
@@ -554,6 +625,7 @@ t.appendChild(row('Acceso da',up(s.uptime_s)));
 t.appendChild(row('Ultimo riavvio',s.reset));
 t.appendChild(row('Firmware',s.fw+(s.ota?' · OTA attivo':' · OTA da IDE disattivato')));
 t.appendChild(row('Memoria libera',s.heap+' byte'));
+t.appendChild(row('Antibloccaggio valvole',s.antiblocco_giorni?'dopo '+s.antiblocco_giorni+' giorni ferme, 5 min':'disattivato'));
 if(s.portale!='no')t.appendChild(row('Rete ESP_Config',s.portale=='riserva'?'aperta (manca il WiFi)':'aperta','on'));
 e('u').textContent='Aggiornato '+(s.ora||new Date().toLocaleTimeString());
 }).catch(function(){e('u').textContent='Centralina non raggiungibile'})}
@@ -598,6 +670,7 @@ void buildStatusJson(char* buf, size_t n) {
   j.key("portale").str(!portalActive ? "no" : (fallbackPortal ? "riserva" : "aperto"));
   j.key("ota").boolean(otaStarted);
   j.key("log_totale").integer((long)pzLogTotal);
+  j.key("antiblocco_giorni").integer((long)exerciseDays);
   j.key("zone").arr();
   for (uint8_t i = 0; i < 4; i++) {
     j.obj();
@@ -608,6 +681,7 @@ void buildStatusJson(char* buf, size_t n) {
     j.key("termostato").str(Z[i].thermo == 1 ? "online" : (Z[i].thermo == 2 ? "offline" : "?"));
     j.key("ultimo_cmd_s").integer((long)((millis() - Z[i].lastCmd) / 1000UL));
     j.key("attesa_s").integer((long)waitSeconds(i));
+    j.key("antibloccaggio").boolean(i == exercising);
     j.endObj();
   }
   j.endArr();
@@ -653,12 +727,14 @@ void setupPortal() {
   static WiFiManagerParameter hMqtt("<h3>MQTT</h3>");
   static WiFiManagerParameter hZone("<h3>Nomi zone (uguali ai termostati)</h3>");
   static WiFiManagerParameter hOta("<h3>Aggiornamento OTA</h3>");
+  static WiFiManagerParameter hAnti("<h3>Antibloccaggio valvole</h3>");
   static char zid[4][4];
   static char zlabel[4][32];
   pServer = new WiFiManagerParameter("server", "Server (IP o nome)", cfg.server, sizeof(cfg.server) - 1);
   pPort   = new WiFiManagerParameter("port",   "Porta",             cfg.port,   sizeof(cfg.port) - 1);
   pUser   = new WiFiManagerParameter("user",   "Utente",            cfg.user,   sizeof(cfg.user) - 1);
   pPass   = new WiFiManagerParameter("pass",   "Password",          cfg.pass,   sizeof(cfg.pass) - 1, "type='password'");
+  pAnti   = new WiFiManagerParameter("antiblocco", "Apri 5 min le valvole ferme da giorni (0 = mai)", cfg.antiblocco, sizeof(cfg.antiblocco) - 1, "type='number' min='0' max='30'");
   pOta    = new WiFiManagerParameter("ota",    "Password OTA (vuota = OTA da IDE disattivato)", cfg.otaPass, sizeof(cfg.otaPass) - 1, "type='password'");
   for (uint8_t i = 0; i < 4; i++) {
     snprintf(zid[i], sizeof(zid[i]), "z%u", (unsigned)(i + 1));
@@ -673,6 +749,8 @@ void setupPortal() {
   wm.addParameter(pPass);
   wm.addParameter(&hZone);
   for (uint8_t i = 0; i < 4; i++) wm.addParameter(pZone[i]);
+  wm.addParameter(&hAnti);
+  wm.addParameter(pAnti);
   wm.addParameter(&hOta);
   wm.addParameter(pOta);
 
@@ -835,6 +913,7 @@ void setup() {
   fsBegin();
   loadNetConfig();
   for (uint8_t i = 0; i < 4; i++) sanitizeZone(cfg.zone[i], i);
+  applyAntiblocco();
   buildNames();
   buildTopics();
 
@@ -878,6 +957,7 @@ void loop() {
 
   handleButtons();
   applyLogic();
+  handleExercise();
 
   if (configured) {
     wifiWatchdog();

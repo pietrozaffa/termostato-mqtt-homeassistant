@@ -26,7 +26,8 @@ Entrambi i firmware si aggiornano **via OTA** (da Arduino IDE o caricando il
 | Percorso | Cosa contiene |
 |---|---|
 | `sketch_termiostati_mqtt_per_homeassistant_V1/` | Firmware del termostato da stanza (ESP8266 + DS18B20 + OLED + encoder) |
-| `centralina_termostati_4rele/` | Firmware della centralina (ESP8266 + 4 relè + 4 pulsanti) |
+| `centralina_riscaldamento/` | Firmware della centralina (ESP8266 + 4 relè + 4 pulsanti) |
+| `centralina_raffrescamento/` | Firmware della centralina estiva per il canalizzato: 3 serrande + consenso macchina (stessa scheda) |
 | `homeassistant/` | Esempi di configurazione Home Assistant |
 | `test/host/` | Test della logica dei firmware che girano sul PC (`make -C test/host test`) |
 | `images/` | Foto della realizzazione |
@@ -411,6 +412,13 @@ Il sensore è considerato guasto dopo **3 letture errate consecutive**
 - **Termostato offline** (LWT `availability = offline`): la zona si spegne
   subito (rispettando il tempo minimo ON), senza aspettare i 15 minuti.
 - **In estate (`summer`) il relè della zona è sempre spento**, subito.
+- **Antibloccaggio valvole** (dalla 2.2.0): una zona rimasta chiusa per 7
+  giorni viene aperta **5 minuti**, tra le 12 e le 14, una zona alla volta,
+  così le testine non si incollano durante l'estate. Giorni regolabili nel
+  portale → Impostazioni (0 = disattivato). Se nel frattempo arriva una
+  richiesta vera, comanda quella. Se le testine hanno il microinterruttore che
+  chiama la caldaia, in estate la caldaia dev'essere in modalità solo acqua
+  calda (di solito lo è già).
 - Pulsanti fisici, MQTT e portale non sono mai bloccanti tra loro.
 
 ### Rete e memoria (affidabilità)
@@ -429,9 +437,34 @@ Il sensore è considerato guasto dopo **3 letture errate consecutive**
 
 ---
 
+### Centralina raffrescamento (serrande canalizzato)
+
+Stessa scheda della centralina del riscaldamento (NodeMCU + 4 relè), stessi
+termostati, per l'impianto canalizzato d'estate:
+
+| Relè | Funzione |
+|---|---|
+| 1, 2, 3 | Serrande delle zone 1-3 (ON = apre) |
+| 4 | **Consenso macchina** del climatizzatore |
+
+- La serranda di una zona si apre quando il suo termostato pubblica
+  `termostato/<Zona>/action = cooling` (estate, temperatura sopra il setpoint
+  più l'isteresi); con `idle`, `heating`, `off` o termostato offline si chiude.
+- Il **consenso macchina** si chiude quando **una zona qualsiasi** chiede ed è
+  aperta da 60 s (tempo di corsa della serranda) e si apre appena nessuna zona
+  chiede. Dopo lo stop le serrande restano aperte altri 60 s
+  (post-ventilazione): la macchina **non soffia mai con tutto chiuso**.
+- Pausa minima della macchina 3 minuti; serrande aperte/chiuse almeno 2 minuti;
+  senza comandi da 15 minuti la serranda si chiude.
+- Antibloccaggio delle serrande come per le valvole (senza avviare la macchina).
+- Dal portale il relè 4 può diventare una quarta serranda (senza consenso).
+- MQTT: `clima/<Zona>/state` (ON = aperta), `clima/<Zona>/set` (override da
+  HA), `clima/macchina/state`, `clima/centralina/availability|info|cmd`.
+  Pagina di stato su `http://centralina-clima.local`.
+
 ## Test
 
-La logica dei due firmware (isteresi, tempi minimi e timeout dei relè,
+La logica dei tre firmware (isteresi, tempi minimi e timeout dei relè,
 stagioni, guasto sensore, MQTT, salvataggio in flash, pulsanti, OTA,
 migrazione da v1, pagine di stato, log, portale di riserva) è coperta da test che girano sul PC, senza schede:
 
@@ -443,7 +476,7 @@ Compilano i `.ino` veri contro dei finti GPIO/WiFi/MQTT/flash
 (`test/host/mocks/`) con un orologio simulato. Il display usa la vera
 libreria Adafruit GFX (presa da `~/Documents/Arduino/libraries` o scaricata),
 quindi i test controllano i pixel reali dell'OLED. Ogni push su GitHub esegue i
-test e compila entrambi i firmware per NodeMCU
+test e compila tutti i firmware per NodeMCU
 (`.github/workflows/firmware.yml`), allegando i `.bin` alla build.
 
 ---
