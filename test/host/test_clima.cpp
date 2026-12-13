@@ -4,7 +4,7 @@
 #include "harness.h"
 static int g_hour = 12;
 #define PZ_LOCAL_HOUR() g_hour
-#include "../../centralina_serrande_clima/centralina_serrande_clima.ino"
+#include "../../centralina_raffrescamento/centralina_raffrescamento.ino"
 
 static bool relayIsOn(int r) { return g_pinOut[RELAY_PINS[r]] == LOW; }
 static bool machine() { return relayIsOn(3); }

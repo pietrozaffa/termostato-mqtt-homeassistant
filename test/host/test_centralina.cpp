@@ -5,7 +5,7 @@
 // Ora locale finta per l'antibloccaggio (-1 = orologio non sincronizzato).
 static int g_hour = 12;
 #define PZ_LOCAL_HOUR() g_hour
-#include "../../centralina_termostati_4rele/centralina_termostati_4rele.ino"
+#include "../../centralina_riscaldamento/centralina_riscaldamento.ino"
 
 // Relè active-LOW: acceso = pin a LOW.
 static bool relayIsOn(int zone) { return g_pinOut[RELAY_PINS[zone]] == LOW; }

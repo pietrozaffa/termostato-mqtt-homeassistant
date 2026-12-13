@@ -26,8 +26,8 @@ Entrambi i firmware si aggiornano **via OTA** (da Arduino IDE o caricando il
 | Percorso | Cosa contiene |
 |---|---|
 | `sketch_termiostati_mqtt_per_homeassistant_V1/` | Firmware del termostato da stanza (ESP8266 + DS18B20 + OLED + encoder) |
-| `centralina_termostati_4rele/` | Firmware della centralina (ESP8266 + 4 relè + 4 pulsanti) |
-| `centralina_serrande_clima/` | Firmware della centralina estiva per il canalizzato: 3 serrande + consenso macchina (stessa scheda) |
+| `centralina_riscaldamento/` | Firmware della centralina (ESP8266 + 4 relè + 4 pulsanti) |
+| `centralina_raffrescamento/` | Firmware della centralina estiva per il canalizzato: 3 serrande + consenso macchina (stessa scheda) |
 | `homeassistant/` | Esempi di configurazione Home Assistant |
 | `test/host/` | Test della logica dei firmware che girano sul PC (`make -C test/host test`) |
 | `images/` | Foto della realizzazione |
@@ -437,7 +437,7 @@ Il sensore è considerato guasto dopo **3 letture errate consecutive**
 
 ---
 
-### Centralina serrande clima (canalizzato)
+### Centralina raffrescamento (serrande canalizzato)
 
 Stessa scheda della centralina del riscaldamento (NodeMCU + 4 relè), stessi
 termostati, per l'impianto canalizzato d'estate:

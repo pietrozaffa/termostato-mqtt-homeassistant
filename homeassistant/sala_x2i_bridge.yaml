@@ -1,5 +1,5 @@
 # =====================================================================
-#  Package Home Assistant: Shelly Wall Display X2i (Sala) -> centralina 4 relè
+#  Package Home Assistant: Shelly Wall Display (Sala) -> centraline riscaldamento e raffrescamento
 #  Va in /config/packages/sala_x2i_bridge.yaml
 #  (in configuration.yaml:  homeassistant: packages: !include_dir_named packages)
 #
@@ -7,9 +7,12 @@
 #  Questa automazione traduce il suo stato nel protocollo dei termostati ESP:
 #     termostato/Sala/heating  ON/OFF   (richiesta calore -> centralina)
 #     termostato/Sala/season   winter/summer
+#     termostato/Sala/action   heating/cooling/idle/off (cooling -> serranda
+#                              Sala della centralina raffrescamento)
 #     termostato/Sala/availability  online/offline (offline se l'X2i non
 #                                   risponde: la centralina spegne subito)
-#  La centralina non va toccata: per lei l'X2i è un termostato come gli altri.
+#  Le centraline non vanno toccate: per loro il Wall Display è un termostato
+#  come gli altri (modalità Riscaldamento d'inverno, Raffrescamento d'estate).
 #
 #  Sostituisci climate.wall_display_sala con il nome reale dell'entità.
 #  Se l'X2i è offline/unavailable pubblica OFF (fail-safe).
@@ -19,7 +22,7 @@
 
 automation:
   - id: sala_x2i_bridge_centralina
-    alias: "Sala: X2i -> centralina riscaldamento"
+    alias: "Sala: Wall Display -> centraline"
     mode: queued
     max: 5
     triggers:
@@ -35,6 +38,9 @@ automation:
       - trigger: mqtt
         topic: riscaldamento/centralina/availability
         payload: "online"
+      - trigger: mqtt
+        topic: clima/centralina/availability
+        payload: "online"
     actions:
       - variables:
           ent: climate.wall_display_sala
@@ -44,6 +50,12 @@ automation:
             {{ 'ON' if (states(ent) == 'heat'
                         and state_attr(ent, 'hvac_action') == 'heating')
                else 'OFF' }}
+          azione: >-
+            {% set a = state_attr(ent, 'hvac_action') %}
+            {% if is_state(ent, 'off') or avail == 'offline' %}off
+            {% elif is_state(ent, 'cool') and a == 'cooling' %}cooling
+            {% elif is_state(ent, 'heat') and a == 'heating' %}heating
+            {% else %}idle{% endif %}
       - action: mqtt.publish
         data:
           topic: termostato/Sala/availability
@@ -58,4 +70,9 @@ automation:
         data:
           topic: termostato/Sala/heating
           payload: "{{ heating }}"
+          retain: true
+      - action: mqtt.publish
+        data:
+          topic: termostato/Sala/action
+          payload: "{{ azione }}"
           retain: true

@@ -28,7 +28,7 @@ Rosetta l'errore è `bad CPU type in executable`. Si installa con
 
 ```bash
 FQBN=esp8266:esp8266:nodemcuv2:eesz=4M2M
-arduino-cli compile --fqbn $FQBN --warnings all --export-binaries centralina_termostati_4rele
+arduino-cli compile --fqbn $FQBN --warnings all --export-binaries centralina_riscaldamento
 arduino-cli compile --fqbn $FQBN --warnings all --export-binaries sketch_termiostati_mqtt_per_homeassistant_V1
 ```
 
