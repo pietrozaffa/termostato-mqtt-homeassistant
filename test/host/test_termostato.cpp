@@ -113,14 +113,14 @@ TEST(setpoint_cmd_valido_virgola_e_limiti) {
   mqtt.inject(topic("setpoint_cmd").c_str(), "40");
   CHECK_EQ_STR(last("setpoint"), "30.0");
   mqtt.inject(topic("setpoint_cmd").c_str(), "1");
-  CHECK_EQ_STR(last("setpoint"), "5.0");
+  CHECK_EQ_STR(last("setpoint"), "12.0");
   int n = mqtt.count(topic("setpoint"));
   mqtt.inject(topic("setpoint_cmd").c_str(), "abc");
   mqtt.inject(topic("setpoint_cmd").c_str(), "nan");
   mqtt.inject(topic("setpoint_cmd").c_str(), "inf");
   mqtt.inject(topic("setpoint_cmd").c_str(), "21x");
   CHECK(mqtt.count(topic("setpoint")) == n);   // nessun cambiamento
-  CHECK(fabsf(st.setpoint - 5.0f) < 0.01f);
+  CHECK(fabsf(st.setpoint - 12.0f) < 0.01f);
 }
 
 TEST(mode_off_spegne_la_richiesta) {
@@ -826,6 +826,69 @@ TEST(stato_json_valido_nel_caso_peggiore) {
   CHECK(d["ssid"].as<std::string>().size() == 32);
   CHECK(!d["log_totale"].isNull());               // ultimo campo presente: non troncato
   printf("    (stato.json nel caso peggiore: %zu byte)\n", body.size());
+}
+
+// Sotto il minimo (12) la manopola spegne; in su riaccende a 12.
+TEST(manopola_sotto_il_minimo_spegne_e_riaccende) {
+  boot();
+  callHeat();
+  CHECK_EQ_STR(last("heating"), "ON");
+  encSteps = -1; loop();                          // primo scatto: mostra il setpoint
+  encSteps = -40; loop();                         // giro veloce: si ferma a 12, non spegne
+  CHECK(fabsf(st.setpoint - 12.0f) < 0.01f);
+  CHECK(st.enabled);
+  encSteps = -1; loop();                          // uno scatto in più: OFF
+  CHECK(!st.enabled);
+  CHECK_EQ_STR(last("mode"), "off");
+  CHECK_EQ_STR(last("heating"), "OFF");
+  CHECK(logHas("Spento da manopola"));
+  RUN_FOR(RENDER_PERIOD_MS * 2);
+  CHECK(display.frame.find("OFF") != std::string::npos);
+  encSteps = -3; loop();                          // in giù resta spento
+  CHECK(!st.enabled);
+  encSteps = 1; loop();                           // in su: acceso a 12
+  CHECK(st.enabled);
+  CHECK(fabsf(st.setpoint - 12.0f) < 0.01f);
+  CHECK_EQ_STR(last("mode"), "heat");
+  CHECK(logHas("Acceso da manopola"));
+  encSteps = 2; loop();
+  CHECK(fabsf(st.setpoint - 13.0f) < 0.01f);
+}
+
+TEST(spento_da_manopola_resta_spento_dopo_riavvio) {
+  boot();
+  encSteps = -1; loop();
+  encSteps = -40; loop();
+  encSteps = -1; loop();
+  CHECK(!st.enabled);
+  RUN_FOR(STATE_SAVE_DELAY_MS + 1000);
+  CHECK(logHas("Stato salvato"));
+  setup(); loop();                                // riavvio
+  CHECK(!st.enabled);
+  CHECK_EQ_STR(mqtt.retained[topic("mode")], "off");
+}
+
+TEST(isteresi_regolabile_dal_portale) {
+  boot();
+  pHyst->setValueForTest("0,5");
+  onPortalSave();
+  CHECK(fabsf(hystC - 0.5f) < 0.001f);
+  CHECK(LittleFS.files["/net.json"].find("\"isteresi\":\"0.5\"") != std::string::npos);
+  setTemp(20.6f); CHECK(!heatingRequest());       // setpoint 21: 20.6 è dentro ±0.5
+  setTemp(20.4f); CHECK(heatingRequest());        // sotto 20.5: accende
+  setTemp(21.4f); CHECK(heatingRequest());        // dentro la banda: resta acceso
+  setTemp(21.6f); CHECK(!heatingRequest());       // sopra 21.5: spegne
+  JSON_DOC(doc, 1024);
+  CHECK(!deserializeJson(doc, wm.server->get("/stato.json").body));
+  CHECK_EQ_STR(doc["isteresi"].as<const char*>(), "0.5");
+}
+
+TEST(isteresi_fuori_limite_o_non_valida) {
+  boot();
+  CHECK(fabsf(hystC - 0.3f) < 0.001f);            // di serie
+  pHyst->setValueForTest("5");   onPortalSave(); CHECK(fabsf(hystC - 1.0f) < 0.001f);
+  pHyst->setValueForTest("0");   onPortalSave(); CHECK(fabsf(hystC - 0.1f) < 0.001f);
+  pHyst->setValueForTest("abc"); onPortalSave(); CHECK(fabsf(hystC - 0.3f) < 0.001f);
 }
 
 int main() { return runAll("termostato"); }

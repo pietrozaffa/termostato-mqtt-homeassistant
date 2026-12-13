@@ -17,6 +17,15 @@
  */
 
 /*
+ * v2.3.0 (spegnimento dalla manopola)
+ * - Setpoint da 12 a 30 °C (prima 5-30): 12 è il minimo sensato in casa.
+ * - Girando la manopola sotto i 12 °C il termostato si spegne (OFF, valvola
+ *   chiusa, "off" anche in Home Assistant); girando in su si riaccende a 12.
+ *   Un giro veloce si ferma prima a 12: per spegnere serve uno scatto in più.
+ * - Isteresi regolabile dal portale (Impostazioni), da 0.1 a 1.0 °C, 0.3 di
+ *   serie: si accende sotto setpoint - isteresi, si spegne sopra setpoint +
+ *   isteresi. Visibile anche nella pagina di stato.
+ *
  * v2.2.0 (display)
  * - Numeri grandi con carattere FreeSans grassetto e simbolo dei gradi.
  * - Setpoint sempre visibile in piccolo accanto alla temperatura.
@@ -93,7 +102,7 @@
 #include <math.h>
 #include "PiZaffLog.h"
 
-#define FW_VERSION "2.2.0"
+#define FW_VERSION "2.3.0"
 
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   #define JSON_DOC(name, size) JsonDocument name
@@ -146,8 +155,8 @@ const uint32_t PORTAL_PRESS_MS    = 8000;     // pressione 8 s encoder = apre il
 const uint32_t FACTORY_PRESS_MS   = 5000;     // FLASH tenuto 5 s = reset di fabbrica
 const uint16_t PORTAL_TIMEOUT_S   = 300;      // portale aperto a mano: si chiude dopo 5 min
 
-const float HYST   = 0.3f;
-const float SP_MIN = 5.0f;
+const float HYST_MIN = 0.1f, HYST_MAX = 1.0f;   // isteresi regolabile dal portale
+const float SP_MIN = 12.0f;   // sotto: OFF girando la manopola
 const float SP_MAX = 30.0f;
 const float OFFSET_LIMIT = 10.0f;
 
@@ -173,8 +182,10 @@ struct NetConfig {
   char offset[8];
   char otaPass[33];
   char oledOff[4];   // minuti senza interazione prima di spegnere il display, "0" = mai
+  char hyst[6];      // isteresi in °C, "0.3" di serie
 };
-NetConfig cfg = { "", "1883", "", "", "", "-2.5", "", "0" };
+NetConfig cfg = { "", "1883", "", "", "", "-2.5", "", "0", "0.3" };
+float hystC = 0.3f;
 uint16_t oledOffMin = 0;
 float tempOffset = -2.5f;
 
@@ -197,7 +208,7 @@ WiFiClient   net;
 PubSubClient mqtt(net);
 WiFiManager  wm;
 
-WiFiManagerParameter *pServer, *pPort, *pUser, *pPass, *pZona, *pOffset, *pOta, *pOled;
+WiFiManagerParameter *pServer, *pPort, *pUser, *pPass, *pZona, *pOffset, *pOta, *pOled, *pHyst;
 
 bool configured     = false;   // WiFi + server MQTT + zona impostati
 bool portalActive   = false;   // portale con rete ESP_Config (AP) aperto
@@ -328,6 +339,14 @@ void applyOffset() {
   dtostrf(tempOffset, 0, 2, cfg.offset);
 }
 
+void applyHyst() {
+  float v;
+  if (parseFloatStrict(cfg.hyst, v)) hystC = constrain(v, HYST_MIN, HYST_MAX);
+  else hystC = 0.3f;
+  hystC = roundf(hystC * 10.0f) / 10.0f;
+  dtostrf(hystC, 0, 1, cfg.hyst);
+}
+
 void applyOledOff() {
   long v = atol(cfg.oledOff);
   if (v < 0) v = 0;
@@ -408,6 +427,7 @@ bool saveNetConfig() {
   doc["offset"]   = cfg.offset;
   doc["ota_pass"] = cfg.otaPass;
   doc["oled_off"] = cfg.oledOff;
+  doc["isteresi"] = cfg.hyst;
   return writeJsonAtomic(NET_FILE, doc);
 }
 
@@ -422,6 +442,7 @@ void loadNetConfig() {
   strlcpy(cfg.offset,  doc["offset"]   | "0.0",  sizeof(cfg.offset));
   strlcpy(cfg.otaPass, doc["ota_pass"] | "",     sizeof(cfg.otaPass));
   strlcpy(cfg.oledOff, doc["oled_off"] | "0",    sizeof(cfg.oledOff));
+  strlcpy(cfg.hyst,    doc["isteresi"] | "0.3",  sizeof(cfg.hyst));
 }
 
 bool saveState() {
@@ -764,8 +785,17 @@ void render() {
       }
 
       case SCR_SETPOINT:
-        dtostrf(st.setpoint, 0, 1, buf);
-        drawBigTemp(buf, 0, 0);
+        if (st.enabled) {
+          dtostrf(st.setpoint, 0, 1, buf);
+          drawBigTemp(buf, 0, 0);
+        } else {
+          int16_t x1, y1; uint16_t w, h;
+          display.setFont(&FreeSansBold18pt7b);
+          display.getTextBounds("OFF", 0, 0, &x1, &y1, &w, &h);
+          display.setCursor((BIG_AREA_W - (int)w) / 2 - x1, BIG_BASELINE);
+          display.print("OFF");
+          display.setFont(nullptr);
+        }
         drawTag("SET");
         drawLinks();
         break;
@@ -815,11 +845,11 @@ void updateHeating() {
   if (!st.enabled || isnan(tempC)) {
     callForHeat = false;
   } else if (st.winter) {
-    if (tempC < st.setpoint - HYST)      callForHeat = true;
-    else if (tempC > st.setpoint + HYST) callForHeat = false;
+    if (tempC < st.setpoint - hystC)      callForHeat = true;
+    else if (tempC > st.setpoint + hystC) callForHeat = false;
   } else {
-    if (tempC > st.setpoint + HYST)      callForHeat = true;
-    else if (tempC < st.setpoint - HYST) callForHeat = false;
+    if (tempC > st.setpoint + hystC)      callForHeat = true;
+    else if (tempC < st.setpoint - hystC) callForHeat = false;
   }
   if (callForHeat != prev) {
     char t[10], sp[10];
@@ -956,7 +986,23 @@ void handleEncoder() {
     showScreen(SCR_SETPOINT);
     return;
   }
-  setSetpoint(st.setpoint + d * 0.5f);
+  if (!st.enabled) {
+    // spento: in su si riaccende al minimo, in giù resta spento
+    if (d > 0) {
+      st.enabled = true;
+      logEvent("Acceso da manopola");
+      setSetpoint(SP_MIN);
+    }
+    return;
+  }
+  if (d < 0 && st.setpoint <= SP_MIN + 0.01f) {
+    // già al minimo: uno scatto in più spegne
+    st.enabled = false;
+    logEvent("Spento da manopola");
+    stateChanged();
+    return;
+  }
+  setSetpoint(st.setpoint + d * 0.5f);   // un giro veloce si ferma al minimo
 }
 
 void handleButton() {
@@ -1118,7 +1164,9 @@ void onPortalSave() {
   strlcpy(cfg.offset,  pOffset->getValue(), sizeof(cfg.offset));
   strlcpy(cfg.otaPass, pOta->getValue(),    sizeof(cfg.otaPass));
   strlcpy(cfg.oledOff, pOled->getValue(),   sizeof(cfg.oledOff));
+  strlcpy(cfg.hyst,    pHyst->getValue(),   sizeof(cfg.hyst));
   applyOledOff();
+  applyHyst();
   if (!cfg.port[0]) strlcpy(cfg.port, "1883", sizeof(cfg.port));
   sanitizeZone(cfg.zona);
   applyOffset();
@@ -1185,6 +1233,7 @@ t.appendChild(row('Comando alla centralina',s.heating));
 var cd=s.centralina=='offline'||s.centralina=='non risponde';
 t.appendChild(row('Rel\u00e8 in centralina',cd?'centralina '+s.centralina.toUpperCase():(s.rele==null?'non noto':s.rele),cd?'ko':(s.rele=='ON'?'on':'')));
 t.appendChild(row('Stagione',s.season=='winter'?'inverno':'estate'));
+t.appendChild(row('Isteresi','\u00b1'+s.isteresi+' °C'));
 t.appendChild(row('Sensore',s.sensor=='ok'?'OK':'GUASTO',s.sensor=='ok'?'ok':'ko'));
 t.appendChild(row('Lettura grezza',s.raw==null?'--':s.raw.toFixed(2)+' °C (correzione '+s.offset+')'));
 t.appendChild(row('WiFi',s.wifi?(s.ssid+' · '+s.rssi+' dBm'):'non connesso',s.wifi?'ok':'ko'));
@@ -1242,6 +1291,7 @@ void buildStatusJson(char* buf, size_t n) {
   else if (ctrlOnline < 0) j.key("centralina").null();
   else                     j.key("centralina").str("online");
   j.key("display_off_min").integer((long)oledOffMin);
+  j.key("isteresi").str(cfg.hyst);
   j.key("portal").boolean(portalActive);
   j.key("ota").boolean(otaStarted);
   j.key("log_totale").integer((long)pzLogTotal);
@@ -1297,6 +1347,7 @@ void setupPortal() {
   pZona   = new WiFiManagerParameter("zona",   "Zona (es. Sala, Bagno, CameraGrande)", cfg.zona, sizeof(cfg.zona) - 1);
   pOffset = new WiFiManagerParameter("offset", "Correzione sensore &deg;C (es. -2.5)", cfg.offset, sizeof(cfg.offset) - 1);
   pOta    = new WiFiManagerParameter("ota",    "Password OTA (vuota = OTA da IDE disattivato)", cfg.otaPass, sizeof(cfg.otaPass) - 1, "type='password'");
+  pHyst   = new WiFiManagerParameter("isteresi", "Isteresi &deg;C (0.1-1.0): si accende sotto setpoint meno isteresi, si spegne sopra setpoint pi&ugrave; isteresi", cfg.hyst, sizeof(cfg.hyst) - 1, "type='number' min='0.1' max='1' step='0.1'");
   pOled   = new WiFiManagerParameter("oled_off", "Spegni il display dopo minuti senza toccarlo (0 = mai)", cfg.oledOff, sizeof(cfg.oledOff) - 1, "type='number' min='0' max='240'");
 
   wm.addParameter(&hMqtt);
@@ -1307,6 +1358,7 @@ void setupPortal() {
   wm.addParameter(&hDev);
   wm.addParameter(pZona);
   wm.addParameter(pOffset);
+  wm.addParameter(pHyst);
   wm.addParameter(pOled);
   wm.addParameter(&hOta);
   wm.addParameter(pOta);
@@ -1477,6 +1529,7 @@ void setup() {
   sanitizeZone(cfg.zona);
   applyOffset();
   applyOledOff();
+  applyHyst();
   buildNames();
   buildTopics();
 
