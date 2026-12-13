@@ -254,7 +254,10 @@ riparte dallo stato salvato.
 
 ### Termostato da stanza
 - **Ruota l'encoder** → il primo scatto mostra il setpoint (etichetta `SET`),
-  i successivi lo cambiano (0.5 °C a scatto).
+  i successivi lo cambiano (0.5 °C a scatto, da 12 a 30 °C).
+- **Sotto i 12 °C → OFF**: dal minimo, uno scatto in più spegne il
+  termostato (display `OFF`, valvola chiusa, `off` anche in Home Assistant).
+  Un giro veloce si ferma prima a 12. Girando in su si riaccende a 12 °C.
 - **Pressione breve** → schermata info per 8 s: IP, nome `.local`, segnale
   WiFi, MQTT, zona e versione. Un'altra pressione la chiude.
 - **Pressione lunga (2–8 s)** sul pulsante encoder → alterna inverno/estate.
@@ -317,7 +320,7 @@ Ogni termostato pubblica/riceve sotto `termostato/<Zona>/...`:
 |---|---|---|---|
 | `.../temperature` | termostato → HA | numero (°C) | retained |
 | `.../setpoint` | termostato → HA | numero (°C) | retained |
-| `.../setpoint_cmd` | HA → termostato | numero (°C), 5–30 | |
+| `.../setpoint_cmd` | HA → termostato | numero (°C), 12–30 | |
 | `.../heating` | termostato → **centralina** | `ON` / `OFF` | richiesta di riscaldamento, retained; sempre `OFF` in estate |
 | `.../action` | termostato → HA | `heating` / `cooling` / `idle` / `off` | retained |
 | `.../mode` | termostato → HA | `off` / `heat` / `cool` | retained |
@@ -365,7 +368,7 @@ mqtt:
       mode_state_topic: "termostato/CameraPiccola/mode"
       action_topic: "termostato/CameraPiccola/action"
       availability_topic: "termostato/CameraPiccola/availability"
-      min_temp: 5
+      min_temp: 12
       max_temp: 30
       temp_step: 0.5
   binary_sensor:
@@ -386,8 +389,9 @@ portale di quel termostato.
 
 ### Isteresi e stagione (termostato)
 
-La richiesta diventa vera/falsa con **0.3 °C di isteresi** attorno al
-setpoint, invertita tra le due stagioni: in `winter` scalda sotto il
+La richiesta diventa vera/falsa con un'**isteresi** attorno al setpoint
+(**0.3 °C** di serie, regolabile da 0.1 a 1.0 nel portale → Impostazioni:
+con setpoint 21 e 0.3 si accende sotto 20.7 e si spegne sopra 21.3), invertita tra le due stagioni: in `winter` scalda sotto il
 setpoint, in `summer` raffresca sopra. Il calcolo è sempre locale sul
 termostato: funziona anche se la centralina o il broker sono momentaneamente
 irraggiungibili.
