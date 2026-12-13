@@ -38,11 +38,13 @@ CXXFLAGS ?= -std=c++17 -g -O0 -Wall -Wno-unused-function -Wno-unused-variable \
 INCLUDES = -DARDUINO=10819 -Imocks -I$(ARDUINOJSON_DIR) -I$(GFX_DIR)
 
 SKETCH_C = ../../centralina_termostati_4rele/centralina_termostati_4rele.ino
+SKETCH_K = ../../centralina_serrande_clima/centralina_serrande_clima.ino
 SKETCH_T = ../../sketch_termiostati_mqtt_per_homeassistant_V1/sketch_termiostati_mqtt_per_homeassistant_V1.ino
 
 .PHONY: test clean
-test: check-shared build/test_centralina build/test_termostato
+test: check-shared build/test_centralina build/test_clima build/test_termostato
 	./build/test_centralina
+	./build/test_clima
 	./build/test_termostato
 
 build/Adafruit-GFX/src/Adafruit_GFX.cpp:
@@ -60,6 +62,10 @@ build/test_centralina: test_centralina.cpp harness.h $(wildcard mocks/*.h) $(SKE
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -x none build/Adafruit_GFX.o -o $@
 
+build/test_clima: test_clima.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_K) ../../centralina_serrande_clima/PiZaffLog.h build/Adafruit_GFX.o | $(ARDUINOJSON_DIR)/ArduinoJson.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -x none build/Adafruit_GFX.o -o $@
+
 build/test_termostato: test_termostato.cpp harness.h $(wildcard mocks/*.h) $(SKETCH_T) ../../sketch_termiostati_mqtt_per_homeassistant_V1/PiZaffLog.h build/Adafruit_GFX.o | $(ARDUINOJSON_DIR)/ArduinoJson.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -x c++ $< -x none build/Adafruit_GFX.o -o $@
@@ -67,8 +73,10 @@ build/test_termostato: test_termostato.cpp harness.h $(wildcard mocks/*.h) $(SKE
 clean:
 	rm -rf build
 
-# PiZaffLog.h esiste in entrambe le cartelle degli sketch: devono restare uguali
+# PiZaffLog.h esiste in tutte le cartelle degli sketch: devono restare uguali
 .PHONY: check-shared
 check-shared:
 	@cmp -s ../../centralina_termostati_4rele/PiZaffLog.h ../../sketch_termiostati_mqtt_per_homeassistant_V1/PiZaffLog.h \
-	  || { echo "ERRORE: le due copie di PiZaffLog.h sono diverse"; exit 1; }
+	  || { echo "ERRORE: le copie di PiZaffLog.h sono diverse"; exit 1; }
+	@cmp -s ../../centralina_termostati_4rele/PiZaffLog.h ../../centralina_serrande_clima/PiZaffLog.h \
+	  || { echo "ERRORE: le copie di PiZaffLog.h sono diverse"; exit 1; }

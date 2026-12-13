@@ -2,6 +2,9 @@
 // (.ino) contro i mock dell'hardware.
 #include "Arduino.h"
 #include "harness.h"
+// Ora locale finta per l'antibloccaggio (-1 = orologio non sincronizzato).
+static int g_hour = 12;
+#define PZ_LOCAL_HOUR() g_hour
 #include "../../centralina_termostati_4rele/centralina_termostati_4rele.ino"
 
 // Relè active-LOW: acceso = pin a LOW.
@@ -436,6 +439,100 @@ TEST(stato_json_valido_nel_caso_peggiore) {
   CHECK(deserializeJson(d, body) == DeserializationError::Ok);
   CHECK(d["zone"].size() == 4);
   printf("    (stato.json nel caso peggiore: %zu byte)\n", body.size());
+}
+
+// Salta avanti nel tempo senza far girare il loop per giorni.
+static void skipDays(uint32_t days) { g_millis += days * DAY_MS; loop(); }
+
+TEST(antibloccaggio_apre_5_minuti_una_zona_alla_volta) {
+  boot();
+  for (uint8_t i = 0; i < 4; i++) mqtt.inject(topicSeason[i], "summer");
+  skipDays(7);
+  CHECK(relayIsOn(0));                           // prima zona ferma: aperta
+  CHECK(!relayIsOn(1) && !relayIsOn(2) && !relayIsOn(3));
+  CHECK(logHas("Bagno: rele ON (antibloccaggio)"));
+  JsonDocument d;
+  CHECK(deserializeJson(d, wm.server->get("/stato.json").body) == DeserializationError::Ok);
+  CHECK(d["zone"][0]["antibloccaggio"].as<bool>());
+  CHECK(d["antiblocco_giorni"].as<int>() == 7);
+  mqtt.inject("termostato/Bagno/season", "summer");   // ripubblicata: non la interrompe
+  RUN_FOR(60000);
+  CHECK(relayIsOn(0));
+  RUN_FOR(EXERCISE_MS);
+  CHECK(!relayIsOn(0));
+  CHECK(logHas("Bagno: rele OFF (fine antibloccaggio)"));
+  RUN_FOR(EXERCISE_MS + 5000);                   // poi tocca alla seconda
+  CHECK(logHas("CameraPiccola: rele ON (antibloccaggio)"));
+  RUN_FOR(3 * (EXERCISE_MS + 5000));
+  CHECK(logHas("CameraGrande: rele OFF (fine antibloccaggio)"));
+  RUN_FOR(EXERCISE_MS);                          // tutte mosse: niente altro per 7 giorni
+  CHECK(!relayIsOn(0) && !relayIsOn(1) && !relayIsOn(2) && !relayIsOn(3));
+}
+
+TEST(antibloccaggio_solo_a_mezzogiorno_se_l_ora_e_nota) {
+  boot();
+  g_hour = 3;
+  skipDays(8);
+  RUN_FOR(10000);
+  CHECK(!relayIsOn(0));
+  g_hour = 12;
+  RUN_FOR(1000);
+  CHECK(relayIsOn(0));
+}
+
+TEST(antibloccaggio_senza_ora_parte_comunque) {
+  boot();
+  g_hour = -1;
+  skipDays(7);
+  CHECK(relayIsOn(0));
+}
+
+TEST(antibloccaggio_non_tocca_le_zone_che_si_muovono) {
+  boot();
+  pastBootLockout();
+  mqtt.inject("termostato/Bagno/heating", "ON");
+  loop();
+  RUN_FOR(MIN_ON_MS + 1000);
+  mqtt.inject("termostato/Bagno/heating", "OFF");
+  loop();
+  CHECK(!relayIsOn(0));
+  g_millis = 7 * DAY_MS + 60000;                 // le altre ferme dall'avvio: 7 giorni passati;
+  loop();                                        // Bagno mossa 5 min dopo: non ancora
+  CHECK(!relayIsOn(0));
+  CHECK(relayIsOn(1));                           // CameraPiccola ferma dall'avvio
+}
+
+TEST(antibloccaggio_interrotto_da_richiesta_vera) {
+  boot();
+  skipDays(7);
+  CHECK(relayIsOn(0));
+  mqtt.inject("termostato/Bagno/heating", "ON");
+  RUN_FOR(EXERCISE_MS + 60000);
+  CHECK(relayIsOn(0));                           // resta acceso: ora comanda il termostato
+  CHECK(logHas("Bagno: antibloccaggio interrotto da una richiesta"));
+  mqtt.inject("termostato/Bagno/heating", "OFF");
+  loop();
+  CHECK(!relayIsOn(0));
+}
+
+TEST(antibloccaggio_disattivato_e_limiti_dal_portale) {
+  boot();
+  wm.param("antiblocco")->setValueForTest("0");
+  wm.saveParamsCb();
+  CHECK(exerciseDays == 0);
+  skipDays(20);
+  CHECK(!relayIsOn(0) && !relayIsOn(1));
+  wm.param("antiblocco")->setValueForTest("99");
+  wm.saveParamsCb();
+  CHECK(exerciseDays == EXERCISE_MAX_DAYS);
+  JsonDocument doc;
+  CHECK(deserializeJson(doc, LittleFS.files["/net.json"]) == DeserializationError::Ok);
+  CHECK_EQ_STR(doc["antiblocco"].as<const char*>(), "30");
+}
+
+TEST(antibloccaggio_di_serie_7_giorni_anche_da_config_vecchia) {
+  boot();                                        // net.json senza "antiblocco"
+  CHECK(exerciseDays == 7);
 }
 
 int main() { return runAll("centralina"); }
